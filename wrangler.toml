@@ -2,8 +2,12 @@ name = "kunal-profile-services"
 main = "api/worker.js"
 compatibility_date = "2026-08-16"
 
-# Cloudflare KV for persistent cross-region online storage
-# Create a namespace with: npx wrangler kv:namespace create SONG_KV
+# Poll Spotify / Lanyard every minute and scrobble to Last.fm
+[triggers]
+crons = ["* * * * *"]
+
+# Cloudflare KV for persistent scrobbler deduplication & online song history
+# Create a namespace with: npx wrangler kv namespace create SONG_KV
 # Then uncomment and add the generated id:
 # [[kv_namespaces]]
 # binding = "SONG_KV"

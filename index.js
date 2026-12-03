@@ -370,18 +370,23 @@ async function fetchOnlineSongHistory() {
         };
         const rawOnlineHistory = Array.isArray(data.history) ? data.history : [];
         const unifiedOnline = getUnifiedHistory(rawOnlineHistory, onlineSong);
-        const isLive = Boolean(data.is_playing);
+        const isLive = Boolean(currentPlaybackState.isPlaying || data.is_playing);
+        const displaySong = currentPlaybackState.isPlaying ? {
+          title: currentPlaybackState.title,
+          artist: getCleanArtist(currentPlaybackState.artist),
+          timestamp: currentPlaybackState.updatedAt || Date.now()
+        } : onlineSong;
 
         if (rawSpotifyText) {
-          const liveText = (isLive && onlineSong.title && onlineSong.artist)
-            ? `${onlineSong.title} — ${onlineSong.artist}`
+          const liveText = (isLive && displaySong.title && displaySong.artist)
+            ? `${displaySong.title} — ${displaySong.artist}`
             : "[ playing nothing ]";
           if (rawSpotifyText.dataset.currentText !== liveText) {
             rawSpotifyText.dataset.currentText = liveText;
             rawSpotifyText.textContent = liveText;
           }
         }
-        renderSongStorageUI(onlineSong, isLive, unifiedOnline);
+        renderSongStorageUI(displaySong, isLive, unifiedOnline);
 
         // Update local cache
         try {
@@ -1152,7 +1157,10 @@ function renderSpotifyUI(state) {
     const cleanArtist = getCleanArtist(state.artist);
     if (rawSpotifyText) {
       const liveText = `${state.title} — ${cleanArtist}`;
-      if (rawSpotifyText.textContent !== liveText) rawSpotifyText.textContent = liveText;
+      if (rawSpotifyText.dataset.currentText !== liveText) {
+        rawSpotifyText.dataset.currentText = liveText;
+        rawSpotifyText.textContent = liveText;
+      }
     }
     saveSongOnline(state.title, cleanArtist, Date.now(), true);
 
@@ -1323,11 +1331,7 @@ function syncThemeAudioLyrics() {
 
 async function fetchSyncedLyrics(title, artist, durationMs) {
   if (!title) return;
-  saveSongOnline(title, artist, Date.now(), true);
-        if (tracks.length > 1) {
-          syncLastFmHistory(tracks.slice(1));
-        }
-        const trackKey = `${title}_${artist}`.toLowerCase();
+  const trackKey = `${title}_${artist}`.toLowerCase();
   
   // If we already have loaded lyrics for this track, re-sync immediately
   if (currentLyricsTrackKey === trackKey && currentLyrics.length > 0) {
