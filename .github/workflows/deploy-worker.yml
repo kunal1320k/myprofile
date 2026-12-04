@@ -25,8 +25,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run scrobbler test suite
-        run: node tests/scrobbler.test.mjs
+      - name: Run worker test suite
+        run: node tests/worker.test.mjs
 
   deploy:
     needs: test

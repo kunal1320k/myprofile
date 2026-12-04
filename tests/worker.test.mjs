@@ -1,0 +1,262 @@
+// Local test harness for the Last.fm-powered song history Worker (api/worker.js).
+// Runs the real worker code in Node with a mocked Last.fm API and a virtual
+// clock. No network access required.
+//
+// Usage: node tests/worker.test.mjs
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const workerSrc = fs.readFileSync(new URL("../api/worker.js", import.meta.url), "utf8");
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-test-"));
+
+// fresh module instance per test section -> isolates the worker's module-level
+// warm caches (edgeLastPlayed, edgeSongHistory, ...) between tests
+let workerSeq = 0;
+async function freshWorker() {
+  const name = path.join(tmpDir, `worker-${(workerSeq++).toString(36)}.mjs`);
+  fs.writeFileSync(name, workerSrc);
+  return (await import(pathToFileURL(name).href)).default;
+}
+
+// ── test scaffolding ─────────────────────────────────────────────────────────
+let failures = 0;
+let checks = 0;
+function check(name, cond, extra = "") {
+  checks++;
+  if (cond) {
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures++;
+    console.error(`  ✗ ${name}${extra ? ` — ${extra}` : ""}`);
+  }
+}
+
+// ── virtual clock ────────────────────────────────────────────────────────────
+let virtualNow = Date.parse("2026-12-04T10:00:00Z");
+const realNow = Date.now.bind(Date);
+Date.now = () => virtualNow;
+function advance(ms) { virtualNow += ms; }
+
+// ── mock Last.fm state ───────────────────────────────────────────────────────
+let lastfmRecentTracksResponse = { recenttracks: { track: [] } };
+let lastfmStatus = 200;
+const lastfmCalls = [];
+
+async function mockFetch(url) {
+  const u = new URL(url);
+  if (u.origin === "https://ws.audioscrobbler.com") {
+    lastfmCalls.push({ method: u.searchParams.get("method"), user: u.searchParams.get("user") });
+    if (lastfmStatus !== 200) return new Response("err", { status: lastfmStatus });
+    return new Response(JSON.stringify(lastfmRecentTracksResponse), { status: 200 });
+  }
+  throw new Error(`mockFetch: unhandled URL ${url}`);
+}
+globalThis.fetch = mockFetch;
+
+// ── mock KV ──────────────────────────────────────────────────────────────────
+function makeKv() {
+  const store = new Map();
+  return {
+    store,
+    writes: 0,
+    async get(key, type) {
+      const v = store.get(key);
+      if (v === undefined) return null;
+      if (type === "json") { try { return JSON.parse(v); } catch { return null; } }
+      return v;
+    },
+    async put(key, value) { this.writes++; store.set(key, value); }
+  };
+}
+
+function makeEnv(overrides = {}) {
+  return {
+    LASTFM_USERNAME: "kunal1320k",
+    LASTFM_API_KEY: "testapikey",
+    ...overrides
+  };
+}
+
+function resetAll() {
+  lastfmRecentTracksResponse = { recenttracks: { track: [] } };
+  lastfmStatus = 200;
+  lastfmCalls.length = 0;
+}
+
+function lastfmTrack(name, artist, { utsSec, nowplaying = false } = {}) {
+  const tr = { name, artist: { "#text": artist } };
+  if (nowplaying) tr["@attr"] = { nowplaying: "true" };
+  if (utsSec !== undefined) tr.date = { uts: utsSec };
+  return tr;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[1] GET /song serves Last.fm now-playing + history");
+{
+  resetAll();
+  const worker = await freshWorker();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv, __worker: worker });
+
+  lastfmRecentTracksResponse = { recenttracks: { track: [
+    lastfmTrack("love.", "wave to earth", { nowplaying: true, utsSec: Math.floor(virtualNow / 1000) }),
+    lastfmTrack("Seasons", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 300 }),
+    lastfmTrack("bad luck", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 700 })
+  ] } };
+
+  const res = await worker.fetch(new Request("https://worker.example.com/song"), env, {});
+  const j = await res.json();
+  check("returns the now-playing track", j.title === "love." && j.artist === "wave to earth", `${j.title} / ${j.artist}`);
+  check("marks it playing", j.is_playing === true);
+  check("history has no duplicates", j.history.length === 3, `got ${j.history.length}`);
+  check("history is newest-first", j.history[0].title === "love." && j.history[2].title === "bad luck");
+  check("uses unsigned public API (no secret needed)", lastfmCalls[0] && lastfmCalls[0].method === "user.getrecenttracks" && lastfmCalls[0].user === "kunal1320k");
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[2] now-playing preference & stale is_playing expiry");
+{
+  resetAll();
+  const worker = await freshWorker();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv, __worker: worker });
+
+  // seed KV with a "live" song, then serve while Last.fm says nothing is playing
+  const seeded = { title: "old live song", artist: "x", timestamp: virtualNow, date_time: "t", is_playing: true };
+  kv.store.set("last_played_song", JSON.stringify(seeded));
+
+  lastfmRecentTracksResponse = { recenttracks: { track: [
+    lastfmTrack("finished song", "y", { utsSec: Math.floor(virtualNow / 1000) - 120 })
+  ] } };
+  let res = await worker.fetch(new Request("https://worker.example.com/song"), env, {});
+  let j = await res.json();
+  check("recent local live song wins over older Last.fm entry", j.title === "old live song", j.title);
+
+  // 4 minutes later the same local song is stale -> expired, Last.fm takes over
+  advance(240000);
+  res = await worker.fetch(new Request("https://worker.example.com/song"), env, {});
+  j = await res.json();
+  check("stale is_playing expires after 3 minutes", j.is_playing === false, `title=${j.title} playing=${j.is_playing}`);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate restart via KV");
+{
+  resetAll();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv });
+  const workerA = await freshWorker();
+  const base = "https://worker.example.com";
+
+  for (let i = 0; i < 20; i++) {
+    const res = await workerA.fetch(new Request(`${base}/song`, {
+      method: "POST",
+      body: JSON.stringify({ title: `song ${i}`, artist: `artist ${i}`, is_playing: true })
+    }), env, {});
+    const j = await res.json();
+    if (i === 0) check("POST returns stored entry", j.success === true && j.stored.title === "song 0");
+  }
+  check("history capped at 15", kv.store.has("song_history") && JSON.parse(kv.store.get("song_history")).length === 15,
+    `${kv.store.has("song_history") ? JSON.parse(kv.store.get("song_history")).length : "no kv"}`);
+
+  // a brand-new isolate (cold start) reads the same history from KV
+  const workerB = await freshWorker();
+  const res = await workerB.fetch(new Request(`${base}/song`), env, {});
+  const j = await res.json();
+  check("cold isolate serves KV-persisted history", j.history.length === 15, `got ${j.history.length}`);
+
+  // POST with missing fields is rejected cleanly
+  const bad = await workerA.fetch(new Request(`${base}/song`, { method: "POST", body: JSON.stringify({ title: "x" }) }), env, {});
+  check("POST without artist rejected (400)", bad.status === 400);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[4] KV write quota guard (no per-poll write storm)");
+{
+  resetAll();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv });
+  const worker = await freshWorker();
+  const base = "https://worker.example.com";
+
+  // same song POSTed every 15s for 10 minutes (site polling behaviour)
+  for (let i = 0; i < 40; i++) {
+    await worker.fetch(new Request(`${base}/song`, {
+      method: "POST",
+      body: JSON.stringify({ title: "same song", artist: "same artist", is_playing: true, timestamp: virtualNow })
+    }), env, {});
+    advance(15000);
+  }
+  check("repeated POSTs of the same song stay under ~2 KV writes/min", kv.writes <= 45, `${kv.writes} writes for 40 polls (was 80 before quota guard)`);
+
+  // Last.fm GET /song with an unchanged track must not write either
+  const before = kv.writes;
+  lastfmRecentTracksResponse = { recenttracks: { track: [
+    lastfmTrack("same song", "same artist", { nowplaying: true, utsSec: Math.floor(virtualNow / 1000) })
+  ] } };
+  advance(120000); // clear the 60s throttle window
+  for (let i = 0; i < 5; i++) {
+    await worker.fetch(new Request(`${base}/song`), env, {});
+    advance(10000);
+  }
+  check("GET /song with unchanged track does not churn KV", kv.writes - before <= 6, `+${kv.writes - before}`);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[5] Last.fm outage: graceful fallback to stored song");
+{
+  resetAll();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv });
+  const worker = await freshWorker();
+  const base = "https://worker.example.com";
+
+  await worker.fetch(new Request(`${base}/song`, {
+    method: "POST",
+    body: JSON.stringify({ title: "cached song", artist: "cached artist", is_playing: false })
+  }), env, {});
+
+  lastfmStatus = 503;
+  const res = await worker.fetch(new Request(`${base}/song`), env, {});
+  const j = await res.json();
+  check("serves cached song when Last.fm is down", j.success === true && j.title === "cached song", `${j.title} / ${j.error || "ok"}`);
+  lastfmStatus = 200;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[6] visitor counter & root endpoint");
+{
+  resetAll();
+  const worker = await freshWorker();
+  const env = makeEnv({ __worker: worker });
+  const base = "https://worker.example.com";
+
+  const mkReq = (ip, method = "POST") => new Request(`${base}/visitor`, {
+    method,
+    headers: { "CF-Connecting-IP": ip }
+  });
+  const a1 = await (await worker.fetch(mkReq("1.1.1.1"), env, {})).json();
+  const a2 = await (await worker.fetch(mkReq("1.1.1.1"), env, {})).json();
+  const b1 = await (await worker.fetch(mkReq("2.2.2.2"), env, {})).json();
+  check("unique visitor increments", a1.counted === true && a1.count === 18, JSON.stringify(a1));
+  check("same visitor not double-counted", a2.counted === false && a2.count === 18);
+  check("second visitor increments", b1.counted === true && b1.count === 19);
+
+  const root = await (await worker.fetch(new Request(`${base}/`), env, {})).json();
+  check("root lists song + visitor endpoints", Boolean(root.endpoints.song && root.endpoints.visitor));
+  check("no scrobble/auth endpoints remain", !root.endpoints.scrobble_status && !root.endpoints.auth_lastfm && !root.endpoints.auth_spotify);
+
+  const status = await worker.fetch(new Request(`${base}/scrobble/status`), env, {});
+  check("removed /scrobble/status now falls through to root", status.status === 200 && (await status.json()).service === "kunal-profile-services");
+}
+
+// ── summary ──────────────────────────────────────────────────────────────────
+Date.now = realNow;
+console.log(`\n${checks - failures}/${checks} checks passed`);
+if (failures > 0) {
+  console.error(`${failures} check(s) FAILED`);
+  process.exit(1);
+}
+console.log("All checks passed ✔");

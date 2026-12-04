@@ -1,123 +1,59 @@
-# kunal1320k — profile + Spotify→Last.fm scrobbler
+# kunal1320k — profile + song-history Worker
 
 Personal profile site (GitHub Pages: `index.html` / `index.js` / `index.css`) plus a
 Cloudflare Worker (`api/worker.js`) that powers the "now playing" widget, song history,
-visitor counter, and a **Spotify → Last.fm scrobbler** that runs every minute via a
-Cron Trigger.
+and visitor counter.
 
 **Live Worker:** https://kunal-profile-services.kunalrana1320k.workers.dev
 
 ---
 
-## Why the scrobbler stopped working (and how to fix it)
+## How scrobbling works (no API keys needed!)
 
-The scrobbler code lives in this repo but the Worker on Cloudflare was still running an
-**older build** (one without the `/scrobble/*` endpoints). Code only scrobbles once it is
-deployed. Fix:
+Scrobbling is handled by **Last.fm's official Spotify connection** — not by this repo:
+
+1. Go to **https://www.last.fm/settings/applications**
+2. Click **Connect** next to Spotify and approve it.
+
+That's it. From then on, everything you play on Spotify — desktop app, mobile app,
+web player, even Spotify Connect devices — is scrobbled to Last.fm automatically.
+
+Notes:
+
+- If scrobbles ever silently stop, reconnect Spotify on that same page (Last.fm
+  re-imports your last ~50 tracks; older gap is lost).
+- Do **not** also enable any old in-app "Scrobble to Last.fm" setting inside Spotify —
+  two scrobblers to one account cause duplicate scrobbles.
+- Last.fm only counts a track once you've played half of it (or 4 minutes, whichever
+  comes first); tracks ≤ 30 seconds never scrobble.
+
+The Worker only **displays** what Last.fm already knows: `GET /song` reads the public
+`user.getrecenttracks` API (unsigned, uses the API key baked into `api/worker.js` —
+no secret, no OAuth, no KV required to function).
+
+## Deploy
 
 ```bash
-npx wrangler login        # one-time
-npx wrangler deploy       # from the repo root — deploys api/worker.js + cron trigger
+npx wrangler deploy
 ```
 
-Then finish the one-time setup below and verify with
-`https://kunal-profile-services.kunalrana1320k.workers.dev/scrobble/status`.
-
----
-
-## One-time setup
-
-### 1. Bind KV (required for reliable scrobbling)
-
-KV stores the scrobbler's dedup state and song history. Without it, state lives only in
-a warm isolate and can be lost on restarts.
-
-```bash
-npx wrangler kv namespace create SONG_KV
-```
-
-Put the generated id into `wrangler.toml`:
-
-```toml
-[[kv_namespaces]]
-binding = "SONG_KV"
-id = "<your_kv_namespace_id>"
-```
-
-### 2. Last.fm API secret (required)
-
-The Worker signs scrobble requests with your Last.fm shared secret:
-
-1. Create an API account at https://www.last.fm/api/account/create
-   (or open your existing API account page) — you need the **Shared Secret** that
-   matches the API key already used in `api/worker.js`.
-2. `npx wrangler secret put LASTFM_API_SECRET`
-
-### 3. Authorize Spotify (required) and Last.fm (browser, ~1 minute)
-
-With KV bound, the auth flows store tokens automatically — no manual secret copying.
-The scrobbler reads playback **only from Spotify OAuth** (no Discord/Lanyard fallback):
-
-- **Spotify (required playback source):** visit
-  `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/spotify`
-  → log in → token is saved to KV.
-  *(Add `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/spotify/callback`
-  as a Redirect URI in your Spotify app dashboard first.)*
-- **Last.fm (scrobble target):** visit
-  `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/lastfm`
-  → allow access → session key is saved to KV.
-
-### 4. Optional secrets
-
-| Secret | Purpose |
-| --- | --- |
-| `LASTFM_USERNAME` | override Last.fm user (default `kunal1320k`) |
-| `LASTFM_API_KEY` | override API key (default baked into `api/worker.js`) |
-| `LASTFM_SESSION_KEY` / `SPOTIFY_REFRESH_TOKEN` | set directly instead of using the auth flows |
-| `SCROBBLER_ADMIN_TOKEN` | require `Authorization: Bearer <token>` (or `?token=`) on `/scrobble/sync` |
-
----
-
-## Verify it's working
-
-1. `GET /scrobble/status` → should return `"ok": true`.
-2. `POST`/`GET /scrobble/sync` → run one manual scrobble check.
-3. Play a track on Spotify for **at least half its length** (Last.fm's rule, minimum 30s),
-   wait a minute, then check https://www.last.fm/user/kunal1320k.
-
-Diagnostics live in `/scrobble/status` → `state.lastAction` / `state.lastError`.
-
----
+Zero secrets, zero cron, zero KV needed. Optionally bind a KV namespace
+(`wrangler.toml` comments) so song history survives worker restarts.
 
 ## Endpoints
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /song` `/last-played` `/history` | current/last played song + history (used by the site) |
-| `POST /song` | save a played song to storage |
+| `GET /song` `/last-played` `/history` | current/last played song + history (Last.fm + KV merge) |
+| `POST /song` | save a played song to storage (used by the site) |
 | `GET/POST /visitor` | visitor counter |
-| `GET /scrobble/status` | scrobbler configuration & state diagnostics |
-| `GET/POST /scrobble/sync` | manually trigger a scrobble check |
-| `GET /auth/lastfm` → `/auth/lastfm/callback` | Last.fm session bootstrap |
-| `GET /auth/spotify` → `/auth/spotify/callback` | Spotify OAuth bootstrap |
-
-## Scrobbling rules
-
-- Polls Spotify (OAuth) every minute via Cron Trigger `* * * * *`; scrobbles to Last.fm.
-- Sends `track.updateNowPlaying` while a track plays (refreshed every 90s).
-- Scrobbles once a track passes **50% played (max 4 min, min 30s)** — Last.fm's policy.
-  Paused tracks accrue no listening time.
-- Tracks finished between polls are picked up from Spotify's `recently-played` and
-  deduped against live scrobbles by track key + start timestamp.
-- KV writes are throttled to stay within Cloudflare's free-tier daily quota.
 
 ## Local tests
 
-The whole scrobbler runs against mocked Spotify/Last.fm APIs with a virtual
-clock — no network needed:
+The worker runs against a mocked Last.fm API with a virtual clock — no network needed:
 
 ```bash
-node tests/scrobbler.test.mjs
+node tests/worker.test.mjs
 ```
 
 ## Auto-deploy
@@ -125,3 +61,15 @@ node tests/scrobbler.test.mjs
 `.github/workflows/deploy-worker.yml` runs the tests and deploys the Worker on every
 push to `main` that touches `api/**` or `wrangler.toml` — add `CLOUDFLARE_API_TOKEN`
 as a repository secret to enable it (it skips harmlessly if absent).
+
+---
+
+### History: the removed DIY scrobbler
+
+Earlier versions of this Worker contained a Spotify OAuth → Last.fm scrobbler
+(cron polled `currently-playing` + `recently-played` every minute and signed
+`track.scrobble` calls with MD5 api_sig). It was removed in favour of Last.fm's
+official Spotify connection, which needs no Spotify app, client id/secret, session
+keys or cron. If you ever want it back, see git history before commit
+"refactor(scrobbler): remove Discord/Lanyard fallback — Spotify OAuth only" and
+the Last.fm-only commit that followed it.
