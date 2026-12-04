@@ -53,11 +53,12 @@ The Worker signs scrobble requests with your Last.fm shared secret:
    matches the API key already used in `api/worker.js`.
 2. `npx wrangler secret put LASTFM_API_SECRET`
 
-### 3. Authorize the accounts (browser, ~1 minute)
+### 3. Authorize Spotify (required) and Last.fm (browser, ~1 minute)
 
-With KV bound, the auth flows store tokens automatically — no manual secret copying:
+With KV bound, the auth flows store tokens automatically — no manual secret copying.
+The scrobbler reads playback **only from Spotify OAuth** (no Discord/Lanyard fallback):
 
-- **Spotify (primary source):** visit
+- **Spotify (required playback source):** visit
   `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/spotify`
   → log in → token is saved to KV.
   *(Add `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/spotify/callback`
@@ -66,11 +67,6 @@ With KV bound, the auth flows store tokens automatically — no manual secret co
   `https://kunal-profile-services.kunalrana1320k.workers.dev/auth/lastfm`
   → allow access → session key is saved to KV.
 
-**Fallback source (no setup):** if Spotify OAuth isn't configured, the scrobbler reads
-what you're playing from Discord via [Lanyard](https://github.com/Phineas/lanyard)
-(Discord ID `1085524274774802515`). This only works while Discord reports your Spotify
-status — join the [Lanyard Discord server](https://discord.gg/lanyard) for it to be active.
-
 ### 4. Optional secrets
 
 | Secret | Purpose |
@@ -78,7 +74,6 @@ status — join the [Lanyard Discord server](https://discord.gg/lanyard) for it 
 | `LASTFM_USERNAME` | override Last.fm user (default `kunal1320k`) |
 | `LASTFM_API_KEY` | override API key (default baked into `api/worker.js`) |
 | `LASTFM_SESSION_KEY` / `SPOTIFY_REFRESH_TOKEN` | set directly instead of using the auth flows |
-| `DISABLE_LANYARD_SCROBBLER` | set `"true"` to disable the Discord fallback |
 | `SCROBBLER_ADMIN_TOKEN` | require `Authorization: Bearer <token>` (or `?token=`) on `/scrobble/sync` |
 
 ---
@@ -108,7 +103,7 @@ Diagnostics live in `/scrobble/status` → `state.lastAction` / `state.lastError
 
 ## Scrobbling rules
 
-- Polls Spotify (OAuth) or Discord/Lanyard every minute via Cron Trigger `* * * * *`.
+- Polls Spotify (OAuth) every minute via Cron Trigger `* * * * *`; scrobbles to Last.fm.
 - Sends `track.updateNowPlaying` while a track plays (refreshed every 90s).
 - Scrobbles once a track passes **50% played (max 4 min, min 30s)** — Last.fm's policy.
   Paused tracks accrue no listening time.
@@ -118,7 +113,7 @@ Diagnostics live in `/scrobble/status` → `state.lastAction` / `state.lastError
 
 ## Local tests
 
-The whole scrobbler runs against mocked Spotify/Last.fm/Lanyard APIs with a virtual
+The whole scrobbler runs against mocked Spotify/Last.fm APIs with a virtual
 clock — no network needed:
 
 ```bash

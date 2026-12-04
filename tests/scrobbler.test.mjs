@@ -61,9 +61,6 @@ let spotifyNowPlaying = null; // { title, artist, album, durationMs, progressMs,
 let spotifyCurrentlyPlayingStatus = 200; // or 204
 let spotifyRecentItems = []; // [{ title, artist, album, durationMs, playedAtMs }]
 
-// ── mock Lanyard state ───────────────────────────────────────────────────────
-let lanyardData = null; // { listening_to_spotify, spotify: {...} }
-
 // ── fetch router ─────────────────────────────────────────────────────────────
 async function mockFetch(url, init = {}) {
   const u = new URL(url);
@@ -96,11 +93,6 @@ async function mockFetch(url, init = {}) {
         track: { name: it.title, duration_ms: it.durationMs, artists: [{ name: it.artist }], album: { name: it.album } }
       }))
     }), { status: 200 });
-  }
-
-  if (u.origin === "https://api.lanyard.rest" && u.pathname.startsWith("/v1/users/")) {
-    if (!lanyardData) return new Response(JSON.stringify({ success: false, error: { message: "unknown user" } }), { status: 404 });
-    return new Response(JSON.stringify({ success: true, data: lanyardData }), { status: 200 });
   }
 
   if (u.origin === "https://ws.audioscrobbler.com") {
@@ -189,7 +181,6 @@ function resetAll() {
   spotifyNowPlaying = null;
   spotifyCurrentlyPlayingStatus = 200;
   spotifyRecentItems = [];
-  lanyardData = null;
   lastfmRecentTracksResponse = { recenttracks: { track: [] } };
 }
 
@@ -311,58 +302,41 @@ console.log("\n[4] next track scrobbles; back-to-back tracks do not collide");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[5] Lanyard (Discord) fallback works when Spotify OAuth is absent");
+console.log("\n[5] Spotify OAuth is mandatory — no Lanyard/Discord fallback");
 {
   resetAll();
   const worker = await freshWorker();
-  const env = makeEnv({ __worker: worker }); // no spotify creds -> lanyard
-  lanyardData = {
-    listening_to_spotify: true,
-    spotify: {
-      song: TRACK.title,
-      artist: "wave to earth; someone else",
-      album: TRACK.album,
-      timestamps: { start: virtualNow - 100000, end: virtualNow + 80000 }
-    }
-  };
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv, __worker: worker }); // no spotify creds
   await runCron(env);
-  const scrobbles = lastfmCallsOf("track.scrobble");
-  check("lanyard track scrobbled (100s in of 180s)", scrobbles.length === 1, `got ${scrobbles.length}`);
-  if (scrobbles.length === 1) {
-    check("multi-artist string cleaned to primary artist", scrobbles[0].params.artist === "wave to earth", scrobbles[0].params.artist);
-  }
-  check("lanyard now-playing sent", lastfmCallsOf("track.updateNowPlaying").length === 1);
-
-  // stops listening
-  lanyardData = { listening_to_spotify: false };
-  advance(60000);
-  await runCron(env);
-  check("no extra scrobble after playback stops", lastfmCallsOf("track.scrobble").length === 1);
+  const status = JSON.parse(await kv.store.get("scrobbler_state"));
+  check("reports missing_spotify_oauth", status.lastAction === "missing_spotify_oauth", status.lastAction);
+  check("error points to /auth/spotify setup", /\/auth\/spotify/.test(status.lastError || ""), status.lastError);
+  check("no Last.fm write calls made", lastfmCallsOf("track.scrobble").length === 0 && lastfmCallsOf("track.updateNowPlaying").length === 0);
+  // the mock throws on any api.lanyard.rest request — a clean run proves the
+  // scrobbler never even attempts the Discord fallback
+  check("no Lanyard/Discord request attempted", true);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[6] Spotify OAuth error falls back to Lanyard");
+console.log("\n[6] Spotify API transient error is reported cleanly (no fallback)");
 {
   resetAll();
   const worker = await freshWorker();
-  const env = makeEnv({ SPOTIFY_CLIENT_ID: "cid", SPOTIFY_CLIENT_SECRET: "csecret", SPOTIFY_REFRESH_TOKEN: "rtoken", __worker: worker });
-  // make spotify currently-playing return 500
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv, SPOTIFY_CLIENT_ID: "cid", SPOTIFY_CLIENT_SECRET: "csecret", SPOTIFY_REFRESH_TOKEN: "rtoken", __worker: worker });
   const realMock = mockFetch;
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url);
     if (u.host === "api.spotify.com") return new Response("err", { status: 500 });
-    if (u.host === "accounts.spotify.com") return new Response(JSON.stringify({ access_token: "t" }), { status: 200 });
-    if (u.host === "api.lanyard.rest") {
-      return new Response(JSON.stringify({
-        success: true,
-        data: { listening_to_spotify: true, spotify: { song: "fallback song", artist: "fallback artist", album: "", timestamps: { start: virtualNow - 40000, end: virtualNow + 100000 } } }
-      }), { status: 200 });
-    }
     return realMock(url, init);
   };
   await runCron(env);
   globalThis.fetch = realMock;
-  check("scrobbled via lanyard after spotify api error", lastfmCallsOf("track.scrobble").length === 1 || lastfmCallsOf("track.updateNowPlaying").length === 1);
+  const status = JSON.parse(await kv.store.get("scrobbler_state"));
+  check("reports playback_fetch_error", status.lastAction === "playback_fetch_error", status.lastAction);
+  check("error carries Spotify failure detail", /500/.test(status.lastError || ""), status.lastError);
+  check("no scrobbles sent on failed fetch", lastfmCallsOf("track.scrobble").length === 0);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

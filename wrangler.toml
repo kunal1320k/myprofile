@@ -2,7 +2,7 @@ name = "kunal-profile-services"
 main = "api/worker.js"
 compatibility_date = "2026-08-16"
 
-# Poll Spotify / Lanyard every minute and scrobble to Last.fm
+# Poll Spotify every minute and scrobble to Last.fm
 [triggers]
 crons = ["* * * * *"]
 

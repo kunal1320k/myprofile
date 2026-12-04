@@ -19,7 +19,6 @@ const SPOTIFY_RECENTLY_PLAYED_ENDPOINT = "https://api.spotify.com/v1/me/player/r
 const LASTFM_API_ROOT = "https://ws.audioscrobbler.com/2.0/";
 const DEFAULT_LASTFM_USERNAME = "kunal1320k";
 const DEFAULT_LASTFM_API_KEY = "8cb15a1d7dae6195b40a2f403fa6447f";
-const DEFAULT_DISCORD_USER_ID = "1085524274774802515";
 
 // In-memory Edge fallback cache (persists in warm worker isolates; bind SONG_KV for durable persistence)
 let edgeLastPlayed = null;
@@ -327,7 +326,7 @@ async function fetchOnlineLastFmTracks(env) {
   return null;
 }
 
-// ── SPOTIFY & LANYARD PLAYBACK READERS (FOR SCROBBLING TO LAST.FM) ───────────
+// ── SPOTIFY PLAYBACK READER (FOR SCROBBLING TO LAST.FM) ──────────────────────
 async function getSpotifyAccessToken(env) {
   const refreshToken = env.SPOTIFY_REFRESH_TOKEN || (env.SONG_KV ? await env.SONG_KV.get("spotify_refresh_token") : "");
   if (!env.SPOTIFY_CLIENT_ID || !env.SPOTIFY_CLIENT_SECRET || !refreshToken) {
@@ -418,47 +417,6 @@ async function fetchPlaybackFromSpotifyAPI(env) {
     current,
     recentTracks
   };
-}
-
-async function fetchPlaybackFromLanyard(env) {
-  if (env && env.DISABLE_LANYARD_SCROBBLER === "true") return null;
-  const discordId = (env && env.DISCORD_USER_ID) || DEFAULT_DISCORD_USER_ID;
-  if (!discordId) return null;
-
-  const res = await fetch(`https://api.lanyard.rest/v1/users/${encodeURIComponent(discordId)}`);
-  if (!res.ok) {
-    throw new Error(`Lanyard request failed (${res.status})`);
-  }
-  const json = await res.json();
-  if (!json || !json.success || !json.data) {
-    return { configured: true, source: "lanyard", current: null, recentTracks: [] };
-  }
-
-  const d = json.data;
-  if (d.listening_to_spotify && d.spotify && d.spotify.song && d.spotify.artist) {
-    const s = d.spotify;
-    const start = s.timestamps && s.timestamps.start ? Number(s.timestamps.start) : Date.now();
-    const end = s.timestamps && s.timestamps.end ? Number(s.timestamps.end) : 0;
-    const durationMs = end > start ? end - start : 0;
-    const progressMs = Math.max(0, Date.now() - start);
-    return {
-      configured: true,
-      source: "lanyard",
-      current: {
-        isPlaying: true,
-        title: s.song,
-        artist: getPrimaryArtist(s.artist),
-        album: s.album || "",
-        durationMs,
-        progressMs: durationMs > 0 ? Math.min(progressMs, durationMs) : progressMs,
-        startedAt: start,
-        source: "lanyard"
-      },
-      recentTracks: []
-    };
-  }
-
-  return { configured: true, source: "lanyard", current: null, recentTracks: [] };
 }
 
 async function loadScrobblerState(env) {
@@ -607,40 +565,28 @@ async function runSpotifyToLastFmScrobbler(env) {
     return { ok: false, error: state.lastError, state };
   }
 
-  let playback = null;
+  // Spotify OAuth is the only playback source
   const hasSpotifyOAuth = Boolean(
     env && env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET &&
     (env.SPOTIFY_REFRESH_TOKEN || (env.SONG_KV && await env.SONG_KV.get("spotify_refresh_token")))
   );
 
-  try {
-    if (hasSpotifyOAuth) {
-      playback = await fetchPlaybackFromSpotifyAPI(env);
-    } else {
-      playback = await fetchPlaybackFromLanyard(env);
-    }
-  } catch (err) {
-    // If Spotify API errored transiently, try Lanyard fallback if enabled
-    try {
-      const lanyardFallback = await fetchPlaybackFromLanyard(env);
-      if (lanyardFallback && lanyardFallback.current) {
-        playback = lanyardFallback;
-      } else {
-        throw err;
-      }
-    } catch (fallbackErr) {
-      state.lastError = err.message || String(err);
-      state.lastAction = "playback_fetch_error";
-      await saveScrobblerState(state, env);
-      return { ok: false, error: state.lastError, state };
-    }
+  if (!hasSpotifyOAuth) {
+    state.lastSource = "none";
+    state.lastAction = "missing_spotify_oauth";
+    state.lastError = "Spotify OAuth is not configured: set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET, then authorize via /auth/spotify";
+    await saveScrobblerState(state, env);
+    return { ok: false, error: state.lastError, state };
   }
 
-  if (!playback) {
-    state.lastSource = "none";
-    state.lastAction = "no_playback_source";
+  let playback = null;
+  try {
+    playback = await fetchPlaybackFromSpotifyAPI(env);
+  } catch (err) {
+    state.lastError = err.message || String(err);
+    state.lastAction = "playback_fetch_error";
     await saveScrobblerState(state, env);
-    return { ok: false, error: "No playback source configured", state };
+    return { ok: false, error: state.lastError, state };
   }
 
   state.lastSource = playback.source;
@@ -984,7 +930,6 @@ export default {
             lastfmSecret: Boolean(cfg.apiSecret),
             lastfmSessionKey: Boolean(cfg.sessionKey || hasKvSession),
             spotifyOAuth: Boolean(env && env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET && hasSpotifyRefresh),
-            lanyardFallback: !(env && env.DISABLE_LANYARD_SCROBBLER === "true"),
             kvBound: Boolean(env && env.SONG_KV)
           },
           state: {
