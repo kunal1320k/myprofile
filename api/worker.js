@@ -29,6 +29,12 @@ let edgeScrobblerState = null;
 let inMemoryCount = 17;
 const inMemoryVisitors = new Set();
 
+// KV write-quota guards: Cloudflare KV free tier allows ~1000 writes/day, and the
+// cron runs every minute — never persist when nothing meaningful changed.
+let lastPersistedScrobblerSnapshot = "";
+let lastSongKvWriteAt = 0;
+let lastSongKvSignature = "";
+
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -485,7 +491,14 @@ async function saveScrobblerState(state, env) {
   edgeScrobblerState = state;
   if (env && env.SONG_KV) {
     try {
-      await env.SONG_KV.put("scrobbler_state", JSON.stringify(state));
+      // Only persist when something meaningful changed; lastRunAt churns on every
+      // cron tick and would otherwise burn ~1440 KV writes/day on its own.
+      const { lastRunAt: _volatile, ...significant } = state;
+      const snapshot = JSON.stringify(significant);
+      if (snapshot !== lastPersistedScrobblerSnapshot) {
+        lastPersistedScrobblerSnapshot = snapshot;
+        await env.SONG_KV.put("scrobbler_state", JSON.stringify(state));
+      }
     } catch (err) {
       console.warn("KV save scrobbler_state error:", err);
     }
@@ -515,6 +528,42 @@ function computeScrobbleThresholdMs(durationMs) {
   return Math.max(30000, Math.min(Math.floor(durationMs * 0.5), 240000));
 }
 
+// Scrobble a track we were tracking that never got scrobbled before it disappeared
+// (skipped to another song, paused past the threshold, or player closed mid-track).
+function pendingScrobbleElapsedMs(prev) {
+  // Prefer real playback progress; fall back to wall-clock only when progress is unknown
+  return prev.lastProgressMs || Math.max(0, Date.now() - prev.startedAt);
+}
+
+async function flushPendingScrobble(prev, state, sessionKey, effectiveEnv) {
+  try {
+    const key = prev.key || normalizeTrackKey(prev.title, prev.artist);
+    const effectiveDuration = prev.durationMs || 0;
+    const isLongEnough = effectiveDuration === 0 || effectiveDuration >= 30000;
+    const thresholdMs = computeScrobbleThresholdMs(effectiveDuration);
+    const elapsedMs = pendingScrobbleElapsedMs(prev);
+    if (!isLongEnough || elapsedMs < thresholdMs) return false;
+
+    const timestampSec = Math.floor(prev.startedAt / 1000);
+    if (wasRecentlyScrobbled(state, key, timestampSec)) return false;
+
+    await callLastFmSigned("track.scrobble", {
+      track: prev.title,
+      artist: prev.artist,
+      album: prev.album || "",
+      duration: effectiveDuration > 0 ? Math.floor(effectiveDuration / 1000) : undefined,
+      timestamp: timestampSec,
+      chosenByUser: "1",
+      sk: sessionKey
+    }, effectiveEnv);
+    recordScrobble(state, key, timestampSec, prev.title, prev.artist);
+    return true;
+  } catch (err) {
+    console.warn("Pending scrobble flush failed:", err);
+    return false;
+  }
+}
+
 async function updateSongStorageCache(entry, env) {
   if (!entry || !entry.title || !entry.artist) return;
   edgeLastPlayed = entry;
@@ -524,8 +573,16 @@ async function updateSongStorageCache(entry, env) {
 
   if (env && env.SONG_KV) {
     try {
-      await env.SONG_KV.put("last_played_song", JSON.stringify(edgeLastPlayed));
-      await env.SONG_KV.put("song_history", JSON.stringify(edgeSongHistory));
+      // Persist on track identity/playing-state change, otherwise at most once per
+      // minute (the timestamp churns on every poll but display only needs that).
+      const identity = JSON.stringify({ t: entry.title, a: entry.artist, p: Boolean(entry.is_playing) });
+      const due = Date.now() - lastSongKvWriteAt > 60000;
+      if (identity !== lastSongKvSignature || due) {
+        lastSongKvSignature = identity;
+        lastSongKvWriteAt = Date.now();
+        await env.SONG_KV.put("last_played_song", JSON.stringify(edgeLastPlayed));
+        await env.SONG_KV.put("song_history", JSON.stringify(edgeSongHistory));
+      }
     } catch (_) {}
   }
 }
@@ -621,12 +678,20 @@ async function runSpotifyToLastFmScrobbler(env) {
       }
     }
 
-    // 2. Handle active playing track (updateNowPlaying + threshold scrobble)
+    // 2. Handle current track (updateNowPlaying + threshold scrobble, incl. pause/skip flush)
     const cur = playback.current;
-    if (cur && cur.isPlaying && cur.title && cur.artist) {
+    if (cur && cur.title && cur.artist) {
       const key = normalizeTrackKey(cur.title, cur.artist);
       const prev = state.current;
       const isSameAsPrev = prev && prev.key === key;
+
+      // Track changed (user skipped ahead or switched songs while paused): flush a
+      // pending scrobble for the previous track if it already passed the threshold.
+      if (prev && !isSameAsPrev && !prev.scrobbled) {
+        if (await flushPendingScrobble(prev, state, sessionKey, effectiveEnv)) {
+          actions.push(`scrobbled_flush:${prev.title}`);
+        }
+      }
 
       // Detect replay / loop of the same track (progress jumped backwards, or restarted a full cycle later)
       const isRestartedSameTrack = isSameAsPrev && prev.scrobbled && (
@@ -658,8 +723,8 @@ async function runSpotifyToLastFmScrobbler(env) {
         };
       }
 
-      // Send/refresh track.updateNowPlaying
-      if (!trackState.nowPlayingSentAt || (now - trackState.nowPlayingSentAt > 90000)) {
+      // Send/refresh track.updateNowPlaying (only while actually playing)
+      if (cur.isPlaying && (!trackState.nowPlayingSentAt || (now - trackState.nowPlayingSentAt > 90000))) {
         await callLastFmSigned("track.updateNowPlaying", {
           track: trackState.title,
           artist: trackState.artist,
@@ -671,11 +736,14 @@ async function runSpotifyToLastFmScrobbler(env) {
         actions.push(`now_playing:${trackState.title}`);
       }
 
-      // Scrobble once track passes Last.fm threshold (30s minimum, 50% or 4 min)
+      // Scrobble once track passes Last.fm threshold (30s minimum, 50% or 4 min).
+      // While paused only real playback progress counts — no wall-clock accrual.
       const effectiveDuration = trackState.durationMs;
       const isLongEnough = effectiveDuration === 0 || effectiveDuration >= 30000;
       const thresholdMs = computeScrobbleThresholdMs(effectiveDuration);
-      const elapsedMs = Math.max(cur.progressMs || 0, now - trackState.startedAt);
+      const elapsedMs = cur.isPlaying
+        ? Math.max(cur.progressMs || 0, now - trackState.startedAt)
+        : Math.max(cur.progressMs || 0, trackState.lastProgressMs || 0);
 
       if (!trackState.scrobbled && isLongEnough && elapsedMs >= thresholdMs) {
         const timestampSec = Math.floor(trackState.startedAt / 1000);
@@ -696,17 +764,24 @@ async function runSpotifyToLastFmScrobbler(env) {
       }
 
       state.current = trackState;
-      await updateSongStorageCache({
-        title: trackState.title,
-        artist: trackState.artist,
-        timestamp: now,
-        date_time: formatSongDateTime(now),
-        is_playing: true
-      }, env);
-    } else {
-      if (state.current) {
-        state.current = null;
+      if (cur.isPlaying) {
+        await updateSongStorageCache({
+          title: trackState.title,
+          artist: trackState.artist,
+          timestamp: now,
+          date_time: formatSongDateTime(now),
+          is_playing: true
+        }, env);
       }
+    } else {
+      // Player reported nothing (closed / stopped): flush any pending scrobble first
+      const prev = state.current;
+      if (prev && !prev.scrobbled) {
+        if (await flushPendingScrobble(prev, state, sessionKey, effectiveEnv)) {
+          actions.push(`scrobbled_flush:${prev.title}`);
+        }
+      }
+      state.current = null;
       actions.push("idle");
     }
 
@@ -969,13 +1044,25 @@ export default {
         if (!session || !session.key) {
           throw new Error("Last.fm did not return a session key");
         }
+        // Auto-store the session key in KV when bound so the scrobbler picks it up
+        // on its next cron tick — no manual wrangler secret step needed.
+        let storedAutomatically = false;
+        if (env && env.SONG_KV) {
+          try {
+            await env.SONG_KV.put("lastfm_session_key", session.key);
+            storedAutomatically = true;
+          } catch (_) {}
+        }
+        const storageNote = storedAutomatically
+          ? `<p>✅ Session key saved to KV automatically — the scrobbler will use it on its next run.</p>` +
+            `<p>Value (for reference):</p><pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(session.key)}</pre>`
+          : `<p>Save this session key as a Cloudflare Worker secret:</p>` +
+            `<pre style="background:#111;color:#eee;padding:12px;border-radius:6px;">npx wrangler secret put LASTFM_SESSION_KEY</pre>` +
+            `<p>Value:</p><pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(session.key)}</pre>`;
         return htmlResponse(
           `<!doctype html><html><body style="font-family:monospace;padding:24px;max-width:680px;">` +
           `<h2>Last.fm Session Ready (${escapeHtml(session.name)})</h2>` +
-          `<p>Save this session key as a Cloudflare Worker secret:</p>` +
-          `<pre style="background:#111;color:#eee;padding:12px;border-radius:6px;">npx wrangler secret put LASTFM_SESSION_KEY</pre>` +
-          `<p>Value:</p>` +
-          `<pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(session.key)}</pre>` +
+          storageNote +
           `</body></html>`
         );
       } catch (err) {
@@ -1021,13 +1108,25 @@ export default {
         if (!tokenRes.ok || !tokenData.refresh_token) {
           throw new Error(tokenData.error_description || tokenData.error || "Failed to obtain refresh_token");
         }
+        // Auto-store the refresh token in KV when bound so the scrobbler uses the
+        // Spotify API source without any manual wrangler secret step.
+        let storedAutomatically = false;
+        if (env && env.SONG_KV) {
+          try {
+            await env.SONG_KV.put("spotify_refresh_token", tokenData.refresh_token);
+            storedAutomatically = true;
+          } catch (_) {}
+        }
+        const storageNote = storedAutomatically
+          ? `<p>✅ Refresh token saved to KV automatically — the scrobbler will use Spotify OAuth on its next run.</p>` +
+            `<p>Value (for reference):</p><pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(tokenData.refresh_token)}</pre>`
+          : `<p>Save this refresh token as a Cloudflare Worker secret:</p>` +
+            `<pre style="background:#111;color:#eee;padding:12px;border-radius:6px;">npx wrangler secret put SPOTIFY_REFRESH_TOKEN</pre>` +
+            `<p>Value:</p><pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(tokenData.refresh_token)}</pre>`;
         return htmlResponse(
           `<!doctype html><html><body style="font-family:monospace;padding:24px;max-width:680px;">` +
           `<h2>Spotify Refresh Token Ready</h2>` +
-          `<p>Save this refresh token as a Cloudflare Worker secret:</p>` +
-          `<pre style="background:#111;color:#eee;padding:12px;border-radius:6px;">npx wrangler secret put SPOTIFY_REFRESH_TOKEN</pre>` +
-          `<p>Value:</p>` +
-          `<pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${escapeHtml(tokenData.refresh_token)}</pre>` +
+          storageNote +
           `</body></html>`
         );
       } catch (err) {
