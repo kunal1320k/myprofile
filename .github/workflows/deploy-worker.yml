@@ -1,0 +1,50 @@
+# Auto-deploys the Cloudflare Worker (api/worker.js) whenever it changes on main.
+# Requires two repository secrets (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN  — token with "Workers Scripts: Edit" + "Account: Read" permissions
+# Without the token the job skips gracefully, so the workflow is safe to keep enabled.
+
+name: Deploy Cloudflare Worker
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "api/**"
+      - "wrangler.toml"
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run worker test suite
+        run: node tests/worker.test.mjs
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip deploy (CLOUDFLARE_API_TOKEN secret not set)
+        if: env.HAS_CF_TOKEN != 'true'
+        run: |
+          echo "CLOUDFLARE_API_TOKEN is not configured as a repository secret."
+          echo "Add it under Settings → Secrets and variables → Actions to enable auto-deploys."
+
+      - name: Deploy Worker
+        if: env.HAS_CF_TOKEN == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          command: deploy
