@@ -15,23 +15,22 @@
     html {
       -webkit-text-size-adjust: 100%;
       -webkit-tap-highlight-color: transparent;
-      overflow-y: auto;
-      overflow-x: clip;
+      overscroll-behavior-y: auto;
     }
 
-    /* RAW = NATURAL NATIVE DOCUMENT SCROLL */
+    /* RAW = NATURAL NATIVE DOCUMENT SCROLL & PULL-TO-REFRESH */
     body.raw {
       background: #fff;
       color: #000;
       font-family: "Times New Roman", Times, serif;
       overflow-x: clip;
       overflow-y: visible;
-      min-height: 100vh;
-      min-height: 100dvh;
+      overscroll-behavior-y: auto;
+      min-height: 100%;
       width: 100%;
       margin: 0;
       padding: 0;
-      touch-action: pan-y;
+      touch-action: auto;
     }
 
     /* AESTHETIC = FIXED CONTAINER SCROLLS INSIDE - FIXES FLICKER */
@@ -59,8 +58,6 @@ body.aesthetic {
       line-height: 1.5;
       position: relative;
       z-index: 1;
-      min-height: 100vh;
-      min-height: 100dvh;
       display: flex;
       flex-direction: column;
       justify-content: flex-start;
