@@ -1667,11 +1667,11 @@ function updateRawLyricsFocus() {
   const lines = rawLyricsScroll.querySelectorAll('.raw-lyric-line');
   if (!lines.length) return;
 
-  // When synced auto-scroll is active and user isn't manually scrolling, highlight by active index
+  // When synced auto-scroll is active and user isn't manually scrolling, highlight active line in black
   if (rawLyricsIsSynced && !isUserScrollingRawLyrics && rawLyricsActiveIdx >= 0) {
     lines.forEach((el, i) => {
       const dist = Math.abs(i - rawLyricsActiveIdx);
-      const opacity = i === rawLyricsActiveIdx ? "1" : (dist === 1 ? "0.50" : "0.26");
+      const opacity = i === rawLyricsActiveIdx ? "1" : (dist === 1 ? "0.40" : "0.22");
       const scale = i === rawLyricsActiveIdx ? "1" : "0.96";
       el.style.opacity = opacity;
       el.style.filter = 'none';
@@ -1682,8 +1682,8 @@ function updateRawLyricsFocus() {
 
   const viewTop = rawLyricsScroll.scrollTop;
   const viewH = rawLyricsScroll.clientHeight || 235;
-  const focusY = viewTop + viewH * 0.34;
-  const maxDist = viewH * 0.58;
+  const focusY = viewTop + viewH * 0.5;
+  const maxDist = viewH * 0.52;
 
   lines.forEach((el) => {
     const elCenter = el.offsetTop + (el.offsetHeight / 2);
@@ -1716,8 +1716,8 @@ function syncRawActiveLyric(forceScroll = false) {
     const targetEl = lines[nextIdx];
     if (targetEl && !isUserScrollingRawLyrics) {
       const viewH = rawLyricsScroll.clientHeight || 235;
-      const targetTop = Math.max(0, targetEl.offsetTop - (viewH * 0.34) + (targetEl.offsetHeight / 2));
-      rawLyricsScroll.scrollTo({ top: targetTop, behavior: 'smooth' });
+      const targetTop = Math.max(0, targetEl.offsetTop - (viewH / 2) + (targetEl.offsetHeight / 2));
+      rawLyricsScroll.scrollTo({ top: targetTop, behavior: forceScroll ? 'auto' : 'smooth' });
     }
     updateRawLyricsFocus();
   }
@@ -1779,7 +1779,7 @@ function renderRawLyricsLines(lyrics) {
         syncRawActiveLyric(true);
       }, 4000);
       const viewH = rawLyricsScroll.clientHeight || 235;
-      const target = Math.max(0, p.offsetTop - (viewH * 0.34) + (p.offsetHeight / 2));
+      const target = Math.max(0, p.offsetTop - (viewH / 2) + (p.offsetHeight / 2));
       rawLyricsScroll.scrollTo({ top: target, behavior: 'smooth' });
     });
     rawLyricsScroll.appendChild(p);

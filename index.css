@@ -124,14 +124,15 @@ body.aesthetic {
     }
 
     .raw-lyrics-scroll {
+      position: relative;
       height: 220px;
       overflow-y: auto;
       scrollbar-width: none;
       -ms-overflow-style: none;
-      padding: 64px 4px 110px;
+      padding: 110px 4px;
       scroll-behavior: auto;
-      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
-      mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
     }
 
     .raw-lyrics-scroll::-webkit-scrollbar {
