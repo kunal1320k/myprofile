@@ -79,7 +79,7 @@ const rawHistoryList = document.getElementById('raw-history-list');
 // ── ONLINE SONG STORAGE & HISTORY TRACKER ─────────────────────────────────
 const ONLINE_STORAGE_CONFIG = {
   endpoint: "https://kunal-profile-services.kunalrana1320k.workers.dev/song",
-  pollIntervalMs: 15000
+  pollIntervalMs: 5000
 };
 
 const STORAGE_KEYS = {
@@ -382,7 +382,62 @@ async function fetchOnlineSongHistory() {
         };
         const rawOnlineHistory = Array.isArray(data.history) ? data.history : [];
         const unifiedOnline = getUnifiedHistory(rawOnlineHistory, onlineSong);
-        const isLive = Boolean(currentPlaybackState.isPlaying || data.is_playing);
+        workerNowPlayingActive = Boolean(data.is_playing);
+        const isLive = Boolean(currentPlaybackState.isPlaying || workerNowPlayingActive);
+
+        if (workerNowPlayingActive && !isSpotifyEmbedPlaying && !listenBrainzNowPlayingActive && !lanyardSocketActive) {
+          const trackKey = `${onlineSong.title}_${cleanArtist}`.toLowerCase();
+          const isSameTrack = trackKey === workerCurrentTrackKey;
+          if (!isSameTrack) {
+            workerCurrentTrackKey = trackKey;
+            workerTrackStartTime = Date.now();
+          }
+          const workerState = {
+            isPlaying: true,
+            title: onlineSong.title,
+            artist: cleanArtist,
+            albumArt: isSameTrack && currentPlaybackState.albumArt ? currentPlaybackState.albumArt : SPOTIFY_CONFIG.playlist.albumArt,
+            songUrl: `https://open.spotify.com/search/${encodeURIComponent(onlineSong.title + ' ' + cleanArtist)}`,
+            progressMs: Math.max(0, Date.now() - workerTrackStartTime),
+            durationMs: isSameTrack ? currentPlaybackState.durationMs : 0,
+            source: "spotify",
+            updatedAt: Date.now(),
+            timingSource: "worker"
+          };
+          currentPlaybackState = preservePreciseTiming(workerState);
+          renderSpotifyUI(currentPlaybackState);
+          if (!currentPlaybackState.durationMs || currentPlaybackState.albumArt === SPOTIFY_CONFIG.playlist.albumArt) {
+            const expectedTrack = playbackKey(currentPlaybackState);
+            fetchArtworkAndDuration(onlineSong.title, cleanArtist).then(metaRes => {
+              if (playbackKey(currentPlaybackState) !== expectedTrack) return;
+              if (metaRes.artwork && trackArt) {
+                trackArt.src = metaRes.artwork;
+                currentPlaybackState.albumArt = metaRes.artwork;
+              }
+              if (metaRes.durationMs) {
+                currentPlaybackState.durationMs = metaRes.durationMs;
+                updateProgressBar();
+                if (currentLyrics.length === 0 && !lyricsNegativeCache.has(trackKey)) {
+                  fetchSyncedLyrics(onlineSong.title, cleanArtist, metaRes.durationMs);
+                }
+              }
+            });
+          }
+        } else if (!workerNowPlayingActive && currentPlaybackState.isPlaying && currentPlaybackState.timingSource === "worker" && !listenBrainzNowPlayingActive && !lanyardSocketActive && !isSpotifyEmbedPlaying) {
+          workerCurrentTrackKey = "";
+          currentPlaybackState = {
+            isPlaying: false,
+            title: SPOTIFY_CONFIG.playlist.title,
+            artist: SPOTIFY_CONFIG.playlist.artist,
+            albumArt: SPOTIFY_CONFIG.playlist.albumArt,
+            songUrl: SPOTIFY_CONFIG.playlist.url,
+            progressMs: 0,
+            durationMs: 0,
+            updatedAt: Date.now()
+          };
+          renderSpotifyUI(currentPlaybackState);
+        }
+
         const displaySong = currentPlaybackState.isPlaying ? {
           title: currentPlaybackState.title,
           artist: getCleanArtist(currentPlaybackState.artist),
@@ -2001,6 +2056,9 @@ let listenBrainzCurrentTrackKey = "";
 let listenBrainzNowPlayingActive = false;
 let listenBrainzLastSeenPlaying = 0;
 let listenBrainzTrackStartTime = 0;
+let workerNowPlayingActive = false;
+let workerCurrentTrackKey = "";
+let workerTrackStartTime = 0;
 let lanyardSocketActive = false;
 const artworkCache = new Map();
 
@@ -2140,15 +2198,15 @@ async function fetchListenBrainzNowPlaying() {
       const cleanArtist = getCleanArtist(meta.artist_name);
       const trackTime = latestListen.listened_at ? parseInt(latestListen.listened_at, 10) * 1000 : Date.now();
       const stored = getStoredLastPlayed();
-      if (!stored || !stored.timestamp || trackTime > stored.timestamp || (stored && stored.is_playing)) {
+      if (!stored || !stored.timestamp || trackTime > stored.timestamp) {
         saveSongOnline(title, cleanArtist, trackTime, false);
       } else {
-        renderSongStorageUI(stored, false);
+        renderSongStorageUI(stored, Boolean(workerNowPlayingActive));
       }
       syncListenBrainzHistory(listens, null);
     }
 
-    if (currentPlaybackState.isPlaying && !lanyardSocketActive) {
+    if (currentPlaybackState.isPlaying && !lanyardSocketActive && !workerNowPlayingActive) {
       currentPlaybackState = {
         isPlaying: false,
         title: SPOTIFY_CONFIG.playlist.title,
