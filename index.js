@@ -411,60 +411,75 @@ async function fetchOnlineSongHistory() {
       }
     }
   } catch (err) {
-    console.warn("Worker online storage fetch error, falling back to Last.fm cloud:", err);
+    console.warn("Worker online storage fetch error, falling back to ListenBrainz cloud:", err);
   }
 
-  // 2. Fallback to Last.fm 24/7 Cloud Tracker directly
+  // 2. Fallback to ListenBrainz 24/7 Cloud Tracker directly
   try {
-    const res = await fetch(`${ONLINE_STORAGE_CONFIG.lastFmEndpoint}&_=${Date.now()}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data && data.recenttracks && data.recenttracks.track) {
-      const tracks = Array.isArray(data.recenttracks.track) ? data.recenttracks.track : [data.recenttracks.track];
-      if (tracks.length === 0) return;
+    if (!SPOTIFY_CONFIG.listenbrainz || !SPOTIFY_CONFIG.listenbrainz.username) return;
+    const user = encodeURIComponent(SPOTIFY_CONFIG.listenbrainz.username);
+    const [nowRes, listensRes] = await Promise.allSettled([
+      fetch(`https://api.listenbrainz.org/1/user/${user}/playing-now`),
+      fetch(`https://api.listenbrainz.org/1/user/${user}/listens?count=10`)
+    ]);
 
-      const history = [];
-      let liveSong = null;
-
-      tracks.forEach((tr) => {
-        const title = tr.name;
-        const artist = (tr.artist && (tr.artist['#text'] || tr.artist.name)) || "";
-        if (!title || !artist) return;
-        if (title.toLowerCase().includes("angrexxxxi") && artist.toLowerCase().includes("playlist")) return;
-
-        let ts = Date.now();
-        if (tr.date && tr.date.uts) {
-          ts = parseInt(tr.date.uts, 10) * 1000;
-        }
-
-        const isLive = Boolean(tr['@attr'] && tr['@attr'].nowplaying === "true");
-        const entry = {
-          title: title.trim(),
-          artist: getCleanArtist(artist),
+    let liveSong = null;
+    if (nowRes.status === "fulfilled" && nowRes.value && nowRes.value.ok) {
+      const nowData = await nowRes.value.json();
+      const payload = nowData && nowData.payload;
+      const nowListen = payload && payload.playing_now && Array.isArray(payload.listens) ? payload.listens[0] : null;
+      const meta = nowListen && nowListen.track_metadata;
+      if (meta && meta.track_name && meta.artist_name) {
+        const ts = Date.now();
+        liveSong = {
+          title: meta.track_name.trim(),
+          artist: getCleanArtist(meta.artist_name),
           timestamp: ts,
           dateTime: formatSongDateTime(ts),
           date_time: formatSongDateTime(ts),
-          is_playing: isLive
+          is_playing: true
         };
-
-        if (isLive && !liveSong) {
-          liveSong = entry;
-        }
-        history.push(entry);
-      });
-
-      const top = liveSong || history[0];
-      if (top) {
-        const unified = getUnifiedHistory(history, top);
-        renderSongStorageUI(top, Boolean(top.is_playing), unified);
-        try {
-          localStorage.setItem(STORAGE_KEYS.LAST_PLAYED, JSON.stringify(top));
-          localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(unified));
-        } catch (_) {}
       }
     }
+
+    const history = [];
+    if (liveSong) history.push(liveSong);
+
+    if (listensRes.status === "fulfilled" && listensRes.value && listensRes.value.ok) {
+      const listensData = await listensRes.value.json();
+      const listens = listensData && listensData.payload && Array.isArray(listensData.payload.listens)
+        ? listensData.payload.listens
+        : [];
+      listens.forEach((listen) => {
+        const meta = listen && listen.track_metadata;
+        if (!meta || !meta.track_name || !meta.artist_name) return;
+        const title = meta.track_name.trim();
+        const artist = getCleanArtist(meta.artist_name);
+        if (!title || !artist) return;
+        if (title.toLowerCase().includes("angrexxxxi") && artist.toLowerCase().includes("playlist")) return;
+        const ts = listen.listened_at ? parseInt(listen.listened_at, 10) * 1000 : Date.now();
+        history.push({
+          title,
+          artist,
+          timestamp: ts,
+          dateTime: formatSongDateTime(ts),
+          date_time: formatSongDateTime(ts),
+          is_playing: false
+        });
+      });
+    }
+
+    const top = liveSong || history[0];
+    if (top) {
+      const unified = getUnifiedHistory(history, top);
+      renderSongStorageUI(top, Boolean(top.is_playing), unified);
+      try {
+        localStorage.setItem(STORAGE_KEYS.LAST_PLAYED, JSON.stringify(top));
+        localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(unified));
+      } catch (_) {}
+    }
   } catch (e) {
-    console.warn("Last.fm online cloud fetch error:", e);
+    console.warn("ListenBrainz online cloud fetch error:", e);
   }
 }
 
@@ -1074,9 +1089,9 @@ function preservePreciseTiming(nextState) {
   const sameTrack = currentPlaybackState.isPlaying && playbackKey(currentPlaybackState) === playbackKey(nextState);
   const hasPreciseClock = currentPlaybackState.timingSource === "lanyard" || currentPlaybackState.timingSource === "api";
 
-  // Last.fm establishes that a track is active, but does not expose its start
+  // ListenBrainz establishes that a track is active, but does not expose its start
   // timestamp. Keep Lanyard/API timing when both services refer to this song.
-  if (sameTrack && nextState.timingSource === "lastfm" && hasPreciseClock) {
+  if (sameTrack && nextState.timingSource === "listenbrainz" && hasPreciseClock) {
     return {
       ...nextState,
       progressMs: getLiveProgress(currentPlaybackState),
@@ -1682,8 +1697,8 @@ function handleLanyardData(data) {
   } else {
     const wasLanyardActive = lanyardSocketActive;
     lanyardSocketActive = false;
-    // If Lanyard was not previously active, or if embed playing or Last.fm is currently active, do NOT override with offline
-    if (!wasLanyardActive || isSpotifyEmbedPlaying || lastFmNowPlayingActive || (Date.now() - lastFmLastSeenPlaying < 25000)) {
+    // If Lanyard was not previously active, or if embed playing or ListenBrainz is currently active, do NOT override with offline
+    if (!wasLanyardActive || isSpotifyEmbedPlaying || listenBrainzNowPlayingActive || (Date.now() - listenBrainzLastSeenPlaying < 25000)) {
       return;
     }
 
@@ -1981,8 +1996,7 @@ window.onSpotifyIframeApiReady = (IFrameAPI) => {
   });
 };
 
-// ── LAST.FM REAL-TIME 24/7 SPOTIFY CLOUD TRACKER ─────────────────────────
-let lastFmTrackStartTime = 0;
+// ── LISTENBRAINZ REAL-TIME 24/7 SPOTIFY CLOUD TRACKER ────────────────────
 let listenBrainzCurrentTrackKey = "";
 let listenBrainzNowPlayingActive = false;
 let listenBrainzLastSeenPlaying = 0;
