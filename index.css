@@ -10,29 +10,28 @@
       padding: 0;
       width: 100%;
       min-height: 100%;
-      overflow-x: hidden;
     }
 
     html {
       -webkit-text-size-adjust: 100%;
-      -webkit-tap-highlight-color: transparent
+      -webkit-tap-highlight-color: transparent;
+      overflow-y: auto;
+      overflow-x: clip;
     }
 
-    /* RAW = NATURAL FLICKER-FREE FLOW */
+    /* RAW = NATURAL NATIVE DOCUMENT SCROLL */
     body.raw {
       background: #fff;
       color: #000;
       font-family: "Times New Roman", Times, serif;
-      overflow-y: auto;
-      overflow-x: hidden;
-      -webkit-overflow-scrolling: touch;
+      overflow-x: clip;
+      overflow-y: visible;
       min-height: 100vh;
       min-height: 100dvh;
       width: 100%;
       margin: 0;
       padding: 0;
       touch-action: pan-y;
-      overscroll-behavior-y: contain;
     }
 
     /* AESTHETIC = FIXED CONTAINER SCROLLS INSIDE - FIXES FLICKER */
@@ -66,7 +65,6 @@ body.aesthetic {
       flex-direction: column;
       justify-content: flex-start;
       box-sizing: border-box;
-      overscroll-behavior: none;
     }
 
     #raw-root h1 {
@@ -134,7 +132,7 @@ body.aesthetic {
       scrollbar-width: none;
       -ms-overflow-style: none;
       padding: 64px 4px 110px;
-      scroll-behavior: smooth;
+      scroll-behavior: auto;
       -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
       mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
     }
