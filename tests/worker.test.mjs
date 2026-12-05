@@ -182,6 +182,24 @@ console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate
   const j = await res.json();
   check("cold isolate serves KV-persisted history", j.history.length === 15, `got ${j.history.length}`);
 
+  // a cold isolate receiving a new POST must preserve prior KV history (not overwrite it with [newSong])
+  const workerC = await freshWorker();
+  advance(5000);
+  await workerC.fetch(new Request(`${base}/song`, {
+    method: "POST",
+    body: JSON.stringify({ title: "new cold song", artist: "cold artist", is_playing: true, timestamp: virtualNow })
+  }), env, {});
+  lbListensResponse = {
+    payload: {
+      listens: [lbListen("older listenbrainz song", "lb artist", { utsSec: Math.floor(virtualNow / 1000) - 600 })]
+    }
+  };
+  const resC = await workerC.fetch(new Request(`${base}/song`), env, {});
+  const jC = await resC.json();
+  check("cold isolate POST preserves prior history above older ListenBrainz tracks",
+    jC.history.length === 15 && jC.history[0].title === "new cold song" && jC.history[1].title === "song 19",
+    `got ${jC.history.slice(0, 3).map(x => x.title).join(", ")}`);
+
   // POST with missing fields is rejected cleanly
   const bad = await workerA.fetch(new Request(`${base}/song`, { method: "POST", body: JSON.stringify({ title: "x" }) }), env, {});
   check("POST without artist rejected (400)", bad.status === 400);

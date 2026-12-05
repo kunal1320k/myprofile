@@ -182,12 +182,35 @@ function getListenBrainzConfig(env) {
   };
 }
 
-async function updateSongStorageCache(entry, env) {
+function sortHistoryNewestFirst(items) {
+  return [...items].sort((a, b) => {
+    const aLive = Boolean(a && a.is_playing);
+    const bLive = Boolean(b && b.is_playing);
+    if (aLive !== bLive) return aLive ? -1 : 1;
+    return (b.timestamp || 0) - (a.timestamp || 0);
+  });
+}
+
+async function updateSongStorageCache(entry, env, extraHistory = null) {
   if (!entry || !entry.title || !entry.artist) return;
+
+  // On a cold/different isolate, hydrate existing KV history first so a POST never wipes prior songs.
+  if (env && env.SONG_KV && edgeSongHistory.length === 0) {
+    try {
+      const kvHist = await env.SONG_KV.get("song_history", "json");
+      if (Array.isArray(kvHist)) {
+        edgeSongHistory = kvHist;
+      }
+    } catch (_) {}
+  }
+
   edgeLastPlayed = entry;
-  edgeSongHistory = edgeSongHistory.filter((item) => !isSameTrack(item, entry));
-  edgeSongHistory.unshift(entry);
-  edgeSongHistory = sanitizeAndDedupeHistory(edgeSongHistory).slice(0, 15);
+  const combined = [
+    entry,
+    ...(Array.isArray(extraHistory) ? extraHistory : []),
+    ...edgeSongHistory.map((item) => ({ ...item, is_playing: false }))
+  ];
+  edgeSongHistory = sortHistoryNewestFirst(sanitizeAndDedupeHistory(combined)).slice(0, 15);
 
   if (env && env.SONG_KV) {
     try {
@@ -289,8 +312,10 @@ export default {
             if (cloudData.latest.is_playing || !recentLocalLive) {
               storedSong = cloudData.latest;
             }
-            historyList = sanitizeAndDedupeHistory([...(cloudData.history || []), ...historyList]).slice(0, 15);
-            await updateSongStorageCache(storedSong, env);
+            historyList = sortHistoryNewestFirst(
+              sanitizeAndDedupeHistory([...(storedSong ? [storedSong] : []), ...historyList, ...(cloudData.history || [])])
+            ).slice(0, 15);
+            await updateSongStorageCache(storedSong, env, historyList);
           }
         }
 
@@ -315,7 +340,7 @@ export default {
           historyList = historyList.filter((item) => !isSameTrack(item, storedSong));
           historyList.unshift(storedSong);
         }
-        historyList = sanitizeAndDedupeHistory(historyList).slice(0, 15);
+        historyList = sortHistoryNewestFirst(sanitizeAndDedupeHistory(historyList)).slice(0, 15);
 
         return new Response(
           JSON.stringify({

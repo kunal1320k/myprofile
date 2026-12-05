@@ -175,25 +175,29 @@ function getUnifiedHistory(incomingItems = null, activeSong = null) {
   // 1. Current / last played song is ALWAYS at the top of history
   if (currentSong && currentSong.title && currentSong.artist) {
     const cleanArtist = getCleanArtist(currentSong.artist);
+    const ts = currentSong.timestamp || Date.now();
     pool.push({
       title: currentSong.title.trim(),
       artist: cleanArtist,
-      timestamp: currentSong.timestamp || Date.now(),
-      dateTime: currentSong.dateTime || currentSong.date_time || formatSongDateTime(currentSong.timestamp || Date.now()),
-      date_time: currentSong.dateTime || currentSong.date_time || formatSongDateTime(currentSong.timestamp || Date.now())
+      timestamp: ts,
+      dateTime: currentSong.dateTime || currentSong.date_time || formatSongDateTime(ts),
+      date_time: currentSong.dateTime || currentSong.date_time || formatSongDateTime(ts),
+      is_playing: Boolean(currentSong.is_playing)
     });
   }
 
-  // 2. Incoming items (from Last.fm or online storage)
+  // 2. Incoming items (from ListenBrainz or Worker storage)
   if (Array.isArray(incomingItems)) {
     for (const item of incomingItems) {
       if (item && item.title && item.artist) {
+        const ts = item.timestamp || Date.now();
         pool.push({
           title: item.title.trim(),
           artist: getCleanArtist(item.artist),
-          timestamp: item.timestamp || Date.now(),
-          dateTime: item.dateTime || item.date_time || formatSongDateTime(item.timestamp || Date.now()),
-          date_time: item.dateTime || item.date_time || formatSongDateTime(item.timestamp || Date.now())
+          timestamp: ts,
+          dateTime: item.dateTime || item.date_time || formatSongDateTime(ts),
+          date_time: item.dateTime || item.date_time || formatSongDateTime(ts),
+          is_playing: Boolean(item.is_playing)
         });
       }
     }
@@ -203,12 +207,18 @@ function getUnifiedHistory(incomingItems = null, activeSong = null) {
   if (Array.isArray(existingStored)) {
     for (const item of existingStored) {
       if (item && item.title && item.artist) {
-        pool.push(item);
+        pool.push({ ...item, is_playing: false });
       }
     }
   }
 
-  // 4. Sanitize and deduplicate
+  // 4. Sort newest-first (live track first, then by timestamp descending) and deduplicate
+  pool.sort((a, b) => {
+    const aLive = Boolean(a && a.is_playing);
+    const bLive = Boolean(b && b.is_playing);
+    if (aLive !== bLive) return aLive ? -1 : 1;
+    return (b.timestamp || 0) - (a.timestamp || 0);
+  });
   return sanitizeAndDedupeHistory(pool).slice(0, 10);
 }
 
