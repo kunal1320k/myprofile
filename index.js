@@ -1642,12 +1642,11 @@ function updateRawLyricsFocus() {
     const elCenter = el.offsetTop + (el.offsetHeight / 2);
     const dist = Math.abs(elCenter - focusY);
     const ratio = Math.min(1, dist / maxDist);
-    const opacity = (1 - Math.pow(ratio, 1.35) * 0.80).toFixed(3);
-    const blur = (Math.pow(ratio, 1.5) * 2.4).toFixed(2);
+    const opacity = (1 - Math.pow(ratio, 1.35) * 0.72).toFixed(3);
     const scale = (1 - ratio * 0.05).toFixed(3);
 
     el.style.opacity = opacity;
-    el.style.filter = blur > 0.08 ? `blur(${blur}px)` : 'none';
+    el.style.filter = 'none';
     el.style.transform = `scale(${scale})`;
   });
 }
