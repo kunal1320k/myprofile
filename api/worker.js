@@ -309,7 +309,8 @@ export default {
           const cloudData = await fetchOnlineListenBrainzTracks(env);
           if (cloudData && cloudData.latest) {
             const recentLocalLive = storedSong && storedSong.is_playing && (now - (storedSong.timestamp || 0) < 30000);
-            if (cloudData.latest.is_playing || !recentLocalLive) {
+            const cloudIsNewer = !storedSong || (cloudData.latest.timestamp || 0) >= (storedSong.timestamp || 0);
+            if (cloudData.latest.is_playing || (!recentLocalLive && cloudIsNewer)) {
               storedSong = cloudData.latest;
             }
             historyList = sortHistoryNewestFirst(
