@@ -33,28 +33,19 @@ function isListenBrainzEnabled() {
   return myspoti.settings.get('enable_listenbrainz') !== false && getListenBrainzToken().length > 0;
 }
 
-function postWorker(track, isPlaying, timestampMs, positionMs, durationMs) {
+function postWorker(track, isPlaying, timestampMs) {
   if (!isWorkerEnabled() || !track) return false;
   var title = String(track.title || '').trim();
   var artist = getArtistName(track);
   if (!title || !artist) return false;
 
-  var payload = {
-    title: title,
-    artist: artist,
-    is_playing: Boolean(isPlaying),
-    timestamp: timestampMs || Date.now()
-  };
-  if (typeof positionMs === 'number' && positionMs >= 0) {
-    payload.position_ms = Math.round(positionMs);
-  }
-  var dur = (typeof durationMs === 'number' && durationMs > 0) ? durationMs : (track.durationMs || 0);
-  if (dur > 0) {
-    payload.duration_ms = Math.round(dur);
-  }
-
   try {
-    var res = myspoti.http.post(getWorkerUrl(), payload, { timeout: 2500 });
+    var res = myspoti.http.post(getWorkerUrl(), {
+      title: title,
+      artist: artist,
+      is_playing: Boolean(isPlaying),
+      timestamp: timestampMs || Date.now()
+    }, { timeout: 2500 });
     return Boolean(res && res.ok);
   } catch (err) {
     myspoti.log('Worker POST failed: ' + err.message);
@@ -148,7 +139,7 @@ myspoti.on('playback', function (e) {
     scrobbledSessionKey = '';
     lastWorkerPingMs = nowMs;
 
-    postWorker(track, true, nowMs, e.positionMs, e.durationMs);
+    postWorker(track, true, nowMs);
     submitListenBrainz('playing_now', [buildListenEntry(track, 0)]);
     lastStatusDetail = 'Playing: ' + title + ' — ' + artist;
     return;
@@ -161,22 +152,16 @@ myspoti.on('playback', function (e) {
       scrobbledSessionKey = '';
     }
     lastWorkerPingMs = nowMs;
-    postWorker(track, true, nowMs, e.positionMs, e.durationMs);
+    postWorker(track, true, nowMs);
     submitListenBrainz('playing_now', [buildListenEntry(track, 0)]);
     lastStatusDetail = 'Playing: ' + title + ' — ' + artist;
     return;
   }
 
-  if (e.type === 'seek') {
-    lastWorkerPingMs = nowMs;
-    postWorker(track, true, nowMs, e.positionMs, e.durationMs);
-    return;
-  }
-
   if (e.type === 'progress') {
-    if (nowMs - lastWorkerPingMs >= 10000) {
+    if (nowMs - lastWorkerPingMs >= 15000) {
       lastWorkerPingMs = nowMs;
-      postWorker(track, true, nowMs, e.positionMs, e.durationMs);
+      postWorker(track, true, nowMs);
     }
     if (scrobbledSessionKey !== sessionKey && shouldScrobble(e.playedMs || 0, track.durationMs || 0)) {
       scrobbledSessionKey = sessionKey;
@@ -190,13 +175,13 @@ myspoti.on('playback', function (e) {
   }
 
   if (e.type === 'pause') {
-    postWorker(track, false, nowMs, e.positionMs, e.durationMs);
+    postWorker(track, false, nowMs);
     lastStatusDetail = 'Paused: ' + title + ' — ' + artist;
     return;
   }
 
   if (e.type === 'skip' || e.type === 'end') {
-    postWorker(track, false, nowMs, e.positionMs, e.durationMs);
+    postWorker(track, false, nowMs);
     if (scrobbledSessionKey !== sessionKey && (e.type === 'end' || shouldScrobble(e.playedMs || 0, track.durationMs || 0))) {
       scrobbledSessionKey = sessionKey;
       var finishEntry = buildListenEntry(track, (activeTrackStartedAtMs || nowMs) / 1000);

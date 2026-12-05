@@ -403,16 +403,6 @@ async function fetchOnlineSongHistory() {
         workerNowPlayingActive = Boolean(data.is_playing);
         const isLive = Boolean(currentPlaybackState.isPlaying || workerNowPlayingActive);
 
-        if (typeof data.position_ms === "number" && data.position_updated_at > 0) {
-          workerPlaybackClock = {
-            trackKey: `${onlineSong.title}_${cleanArtist}`.toLowerCase(),
-            positionMs: data.position_ms,
-            durationMs: data.duration_ms || 0,
-            updatedAt: data.position_updated_at,
-            isPlaying: Boolean(data.is_playing)
-          };
-        }
-
         if (workerNowPlayingActive && !isSpotifyEmbedPlaying && !listenBrainzNowPlayingActive && !lanyardSocketActive) {
           const trackKey = `${onlineSong.title}_${cleanArtist}`.toLowerCase();
           const isSameTrack = trackKey === workerCurrentTrackKey;
@@ -420,22 +410,14 @@ async function fetchOnlineSongHistory() {
             workerCurrentTrackKey = trackKey;
             workerTrackStartTime = Date.now();
           }
-          const hasWorkerPos = typeof data.position_ms === "number" && data.position_updated_at > 0;
-          const syncedProgressMs = hasWorkerPos
-            ? Math.max(0, data.position_ms + (Date.now() - data.position_updated_at))
-            : Math.max(0, Date.now() - workerTrackStartTime);
-          const syncedDurationMs = (typeof data.duration_ms === "number" && data.duration_ms > 0)
-            ? data.duration_ms
-            : (isSameTrack ? currentPlaybackState.durationMs : 0);
-
           const workerState = {
             isPlaying: true,
             title: onlineSong.title,
             artist: cleanArtist,
             albumArt: isSameTrack && currentPlaybackState.albumArt ? currentPlaybackState.albumArt : SPOTIFY_CONFIG.playlist.albumArt,
             songUrl: `https://open.spotify.com/search/${encodeURIComponent(onlineSong.title + ' ' + cleanArtist)}`,
-            progressMs: syncedProgressMs,
-            durationMs: syncedDurationMs,
+            progressMs: Math.max(0, Date.now() - workerTrackStartTime),
+            durationMs: isSameTrack ? currentPlaybackState.durationMs : 0,
             source: "spotify",
             updatedAt: Date.now(),
             timingSource: "worker"
@@ -1640,45 +1622,16 @@ function renderLyricsLines(lyrics) {
   });
 }
 
-// ── RAW VIEW BORDERLESS APPLE-STYLE SYNCED & SCROLLABLE LYRICS ───────────────
+// ── RAW VIEW BORDERLESS APPLE-STYLE SCROLLABLE LYRICS ────────────────────────
 let rawLyricsActiveKey = "";
 let rawLyricsRenderedKey = "";
 let rawLyricsRafId = 0;
-let rawLyricsLinesData = [];
-let rawLyricsIsSynced = false;
-let rawLyricsActiveIdx = -1;
-let isUserScrollingRawLyrics = false;
-let rawLyricsUserScrollTimer = null;
-let workerPlaybackClock = null;
-
-function getRawLivePositionMs() {
-  if (workerPlaybackClock && workerPlaybackClock.trackKey === rawLyricsActiveKey) {
-    if (!workerPlaybackClock.isPlaying) return workerPlaybackClock.positionMs;
-    const elapsed = Math.max(0, Date.now() - workerPlaybackClock.updatedAt);
-    const pos = workerPlaybackClock.positionMs + elapsed;
-    return workerPlaybackClock.durationMs > 0 ? Math.min(pos, workerPlaybackClock.durationMs) : pos;
-  }
-  return getLiveProgress(currentPlaybackState);
-}
 
 function updateRawLyricsFocus() {
   rawLyricsRafId = 0;
   if (!rawLyricsScroll) return;
   const lines = rawLyricsScroll.querySelectorAll('.raw-lyric-line');
   if (!lines.length) return;
-
-  // When synced auto-scroll is active and user isn't manually scrolling, highlight active line in black
-  if (rawLyricsIsSynced && !isUserScrollingRawLyrics && rawLyricsActiveIdx >= 0) {
-    lines.forEach((el, i) => {
-      const dist = Math.abs(i - rawLyricsActiveIdx);
-      const opacity = i === rawLyricsActiveIdx ? "1" : (dist === 1 ? "0.40" : "0.22");
-      const scale = i === rawLyricsActiveIdx ? "1" : "0.96";
-      el.style.opacity = opacity;
-      el.style.filter = 'none';
-      el.style.transform = `scale(${scale})`;
-    });
-    return;
-  }
 
   const viewTop = rawLyricsScroll.scrollTop;
   const viewH = rawLyricsScroll.clientHeight || 235;
@@ -1698,49 +1651,7 @@ function updateRawLyricsFocus() {
   });
 }
 
-function syncRawActiveLyric(forceScroll = false) {
-  if (!rawLyricsScroll || !rawLyricsIsSynced || rawLyricsLinesData.length === 0) return;
-  const liveMs = getRawLivePositionMs();
-  let nextIdx = 0;
-  for (let i = 0; i < rawLyricsLinesData.length; i++) {
-    if (rawLyricsLinesData[i].timeMs <= liveMs + 250) {
-      nextIdx = i;
-    } else {
-      break;
-    }
-  }
-
-  if (nextIdx !== rawLyricsActiveIdx || forceScroll) {
-    rawLyricsActiveIdx = nextIdx;
-    const lines = rawLyricsScroll.querySelectorAll('.raw-lyric-line');
-    const targetEl = lines[nextIdx];
-    if (targetEl && !isUserScrollingRawLyrics) {
-      const viewH = rawLyricsScroll.clientHeight || 235;
-      const targetTop = Math.max(0, targetEl.offsetTop - (viewH / 2) + (targetEl.offsetHeight / 2));
-      rawLyricsScroll.scrollTo({ top: targetTop, behavior: forceScroll ? 'auto' : 'smooth' });
-    }
-    updateRawLyricsFocus();
-  }
-}
-
-setInterval(() => {
-  if (document.body.classList.contains('raw') && rawLyricsActiveKey && rawLyricsIsSynced) {
-    syncRawActiveLyric(false);
-  }
-}, 250);
-
 if (rawLyricsScroll) {
-  const markRawManualScroll = () => {
-    isUserScrollingRawLyrics = true;
-    clearTimeout(rawLyricsUserScrollTimer);
-    rawLyricsUserScrollTimer = setTimeout(() => {
-      isUserScrollingRawLyrics = false;
-      syncRawActiveLyric(true);
-    }, 4000);
-  };
-  rawLyricsScroll.addEventListener('wheel', markRawManualScroll, { passive: true });
-  rawLyricsScroll.addEventListener('touchmove', markRawManualScroll, { passive: true });
-  rawLyricsScroll.addEventListener('pointerdown', markRawManualScroll, { passive: true });
   rawLyricsScroll.addEventListener('scroll', () => {
     if (!rawLyricsRafId) {
       rawLyricsRafId = requestAnimationFrame(updateRawLyricsFocus);
@@ -1751,10 +1662,6 @@ if (rawLyricsScroll) {
 function renderRawLyricsLines(lyrics) {
   if (!rawLyricsScroll || !rawLyricsPanel) return;
   rawLyricsScroll.innerHTML = "";
-  rawLyricsLinesData = [];
-  rawLyricsActiveIdx = -1;
-  rawLyricsIsSynced = false;
-
   if (!Array.isArray(lyrics) || lyrics.length === 0) {
     rawLyricsScroll.innerHTML = '<p class="raw-lyric-empty">no lyrics found for this track</p>';
     return;
@@ -1763,21 +1670,10 @@ function renderRawLyricsLines(lyrics) {
   lyrics.forEach((line) => {
     const text = String(line && line.text ? line.text : "").trim();
     if (!text) return;
-    const timeMs = Number(line && line.timeMs ? line.timeMs : 0);
-    if (timeMs > 0) rawLyricsIsSynced = true;
-    rawLyricsLinesData.push({ timeMs, text });
-
     const p = document.createElement('p');
     p.className = 'raw-lyric-line';
-    p.dataset.time = timeMs;
     p.textContent = text;
     p.addEventListener('click', () => {
-      isUserScrollingRawLyrics = true;
-      clearTimeout(rawLyricsUserScrollTimer);
-      rawLyricsUserScrollTimer = setTimeout(() => {
-        isUserScrollingRawLyrics = false;
-        syncRawActiveLyric(true);
-      }, 4000);
       const viewH = rawLyricsScroll.clientHeight || 235;
       const target = Math.max(0, p.offsetTop - (viewH / 2) + (p.offsetHeight / 2));
       rawLyricsScroll.scrollTo({ top: target, behavior: 'smooth' });
@@ -1785,12 +1681,8 @@ function renderRawLyricsLines(lyrics) {
     rawLyricsScroll.appendChild(p);
   });
 
-  if (rawLyricsIsSynced) {
-    syncRawActiveLyric(true);
-  } else {
-    rawLyricsScroll.scrollTop = 0;
-    requestAnimationFrame(updateRawLyricsFocus);
-  }
+  rawLyricsScroll.scrollTop = 0;
+  requestAnimationFrame(updateRawLyricsFocus);
 }
 
 function syncRawLyrics(song, isCurrentlyLive) {
@@ -1799,9 +1691,6 @@ function syncRawLyrics(song, isCurrentlyLive) {
     rawLyricsPanel.classList.remove('visible');
     rawLyricsActiveKey = "";
     rawLyricsRenderedKey = "";
-    rawLyricsLinesData = [];
-    rawLyricsIsSynced = false;
-    rawLyricsActiveIdx = -1;
     return;
   }
 

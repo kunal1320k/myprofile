@@ -83,18 +83,15 @@ try {
     return $pausedMatch
   }
 
-  function Post-WorkerSong([string]$title, [string]$artist, [bool]$isPlaying, [long]$positionMs = -1, [long]$durationMs = 0) {
+  function Post-WorkerSong([string]$title, [string]$artist, [bool]$isPlaying) {
     try {
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      $obj = @{
+      $payload = @{
         title = $title
         artist = $artist
         is_playing = $isPlaying
         timestamp = $nowMs
-      }
-      if ($positionMs -ge 0) { $obj.position_ms = $positionMs }
-      if ($durationMs -gt 0) { $obj.duration_ms = $durationMs }
-      $payload = $obj | ConvertTo-Json -Compress
+      } | ConvertTo-Json -Compress
 
       $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
       Invoke-RestMethod -Uri $WorkerEndpoint -Method Post -ContentType "application/json; charset=utf-8" -Body $bytes -TimeoutSec 8 | Out-Null
@@ -137,7 +134,6 @@ try {
   $lastTitle = ""
   $lastArtist = ""
   $lastSentAt = [DateTime]::MinValue
-  $lastSentPosMs = -1
   $trackStartedAt = [DateTime]::UtcNow
   $scrobbledCurrent = $false
 
@@ -154,24 +150,12 @@ try {
         $artist = ([string]$props.Artist).Trim()
         $album = ([string]$props.AlbumTitle).Trim()
         $isPlaying = [bool]$active.IsPlaying
-        $posMs = -1
-        $durMs = 0
-        try {
-          $tl = $active.Session.GetTimelineProperties()
-          if ($tl) {
-            $posMs = [long][Math]::Max(0, $tl.Position.TotalMilliseconds)
-            $durMs = [long][Math]::Max(0, $tl.EndTime.TotalMilliseconds)
-          }
-        } catch {}
 
         if ($title -and $artist) {
           $key = "$($title.ToLowerInvariant())||$($artist.ToLowerInvariant())"
           $trackChanged = ($key -ne $lastKey)
           $stateChanged = ($isPlaying -ne $lastPlaying)
-          $elapsedSinceSend = ($now - $lastSentAt).TotalMilliseconds
-          $expectedPos = if ($lastSentPosMs -ge 0 -and $lastPlaying) { $lastSentPosMs + $elapsedSinceSend } else { $posMs }
-          $seeked = ($posMs -ge 0 -and $lastSentPosMs -ge 0 -and $isPlaying -and [Math]::Abs($posMs - $expectedPos) -gt 3500)
-          $heartbeatDue = $isPlaying -and ($elapsedSinceSend -ge ($HeartbeatSeconds * 1000))
+          $heartbeatDue = $isPlaying -and (($now - $lastSentAt).TotalSeconds -ge $HeartbeatSeconds)
 
           if ($trackChanged) {
             $lastKey = $key
@@ -179,14 +163,12 @@ try {
             $lastArtist = $artist
             $trackStartedAt = $now
             $scrobbledCurrent = $false
-            $lastSentPosMs = -1
           }
 
-          if ($trackChanged -or $stateChanged -or $seeked -or $heartbeatDue) {
-            $ok = Post-WorkerSong -title $title -artist $artist -isPlaying $isPlaying -positionMs $posMs -durationMs $durMs
+          if ($trackChanged -or $stateChanged -or $heartbeatDue) {
+            $ok = Post-WorkerSong -title $title -artist $artist -isPlaying $isPlaying
             if ($ok) {
               $lastSentAt = $now
-              $lastSentPosMs = $posMs
               if ($trackChanged -or $stateChanged) {
                 $tag = if ($isPlaying) { "PLAYING" } else { "PAUSED" }
                 Log-Info "[$tag] $title — $artist"
