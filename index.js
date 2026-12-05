@@ -224,11 +224,16 @@ function getUnifiedHistory(incomingItems = null, activeSong = null) {
 
 function renderSongStorageUI(latestSong, isCurrentlyLive = false, historyItems = null) {
   const song = latestSong || getStoredLastPlayed();
+  const history = getUnifiedHistory(historyItems, song);
+
   if (rawLastPlayedText) {
+    const lastPlayedSong = (isCurrentlyLive && song && song.title && song.artist)
+      ? (history.find(item => !isSameTrack(item, song)) || null)
+      : (song || history[0] || null);
     let nextText = "[ no history recorded yet ]";
-    if (song && song.title && song.artist) {
-      const cleanArtist = getCleanArtist(song.artist);
-      nextText = `${song.title} — ${cleanArtist}`;
+    if (lastPlayedSong && lastPlayedSong.title && lastPlayedSong.artist) {
+      const cleanArtist = getCleanArtist(lastPlayedSong.artist);
+      nextText = `${lastPlayedSong.title} — ${cleanArtist}`;
     }
     if (rawLastPlayedText.dataset.currentText !== nextText) {
       rawLastPlayedText.dataset.currentText = nextText;
@@ -247,7 +252,6 @@ function renderSongStorageUI(latestSong, isCurrentlyLive = false, historyItems =
   }
 
   if (rawHistoryList) {
-    const history = getUnifiedHistory(historyItems, song);
     if (history.length > 0) {
       const historyKey = history.map(item => `${item.title}:::${item.artist}`).join('|||');
       if (rawHistoryList.dataset.currentKey !== historyKey) {
