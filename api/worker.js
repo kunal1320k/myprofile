@@ -1,9 +1,9 @@
-// Cloudflare Worker for Online Song History (Last.fm-powered) & Visitor Counter
+// Cloudflare Worker for Online Song History (ListenBrainz-powered) & Visitor Counter
 // Deployment: Cloudflare Workers (Edge global network)
 //
-// Scrobbling is handled by Last.fm's official Spotify connection
-// (last.fm/settings/applications -> Connect Spotify) — no API secrets or OAuth
-// needed anywhere. This Worker only *displays* what Last.fm already knows.
+// Scrobbling is handled by ListenBrainz (https://listenbrainz.org) — no API
+// secrets or paid subscriptions needed. This Worker only *displays* what
+// ListenBrainz already knows.
 //
 // Endpoints:
 //   GET  /                    -> Service status & available endpoints
@@ -12,14 +12,13 @@
 //   GET  /visitor             -> Visitor counter
 //   POST /visitor             -> Visitor counter increment
 
-const LASTFM_API_ROOT = "https://ws.audioscrobbler.com/2.0/";
-const DEFAULT_LASTFM_USERNAME = "kunal1320k";
-const DEFAULT_LASTFM_API_KEY = "8cb15a1d7dae6195b40a2f403fa6447f";
+const LISTENBRAINZ_API_ROOT = "https://api.listenbrainz.org/1/user/";
+const DEFAULT_LISTENBRAINZ_USERNAME = "kunal1320k";
 
 // In-memory Edge fallback cache (persists in warm worker isolates; bind SONG_KV for durable persistence)
 let edgeLastPlayed = null;
 let edgeSongHistory = [];
-let edgeLastFmFetchedAt = 0;
+let edgeListenBrainzFetchedAt = 0;
 let inMemoryCount = 17;
 const inMemoryVisitors = new Set();
 
@@ -107,64 +106,79 @@ function formatSongDateTime(dateInput) {
   return `${datePart}, ${timePart}`;
 }
 
-async function fetchOnlineLastFmTracks(env) {
+async function fetchOnlineListenBrainzTracks(env) {
   try {
-    const cfg = getLastFmConfig(env);
-    const endpoint = `${LASTFM_API_ROOT}?method=user.getrecenttracks&user=${encodeURIComponent(cfg.username)}&api_key=${encodeURIComponent(cfg.apiKey)}&format=json&limit=10&_=${Date.now()}`;
-    const res = await fetch(endpoint);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.recenttracks && data.recenttracks.track) {
-      const tracks = Array.isArray(data.recenttracks.track) ? data.recenttracks.track : [data.recenttracks.track];
-      if (tracks.length === 0) return null;
+    const cfg = getListenBrainzConfig(env);
+    const user = encodeURIComponent(cfg.username);
+    const playingNowUrl = `${LISTENBRAINZ_API_ROOT}${user}/playing-now`;
+    const listensUrl = `${LISTENBRAINZ_API_ROOT}${user}/listens?count=10`;
 
-      const history = [];
-      let liveSong = null;
+    const [nowRes, listensRes] = await Promise.allSettled([
+      fetch(playingNowUrl),
+      fetch(listensUrl)
+    ]);
 
-      tracks.forEach((tr) => {
-        const title = tr.name;
-        const rawArtist = (tr.artist && (tr.artist["#text"] || tr.artist.name)) || "";
-        if (!title || !rawArtist) return;
-        const artist = getCleanArtist(rawArtist);
-        if (!artist) return;
-
-        let ts = Date.now();
-        if (tr.date && tr.date.uts) {
-          ts = parseInt(tr.date.uts, 10) * 1000;
+    let liveSong = null;
+    if (nowRes.status === "fulfilled" && nowRes.value && nowRes.value.ok) {
+      const nowData = await nowRes.value.json();
+      const payload = nowData && nowData.payload;
+      const nowListen = payload && payload.playing_now && Array.isArray(payload.listens) ? payload.listens[0] : null;
+      const meta = nowListen && nowListen.track_metadata;
+      if (meta && meta.track_name && meta.artist_name) {
+        const artist = getCleanArtist(meta.artist_name);
+        if (artist) {
+          const ts = Date.now();
+          liveSong = {
+            title: meta.track_name.trim(),
+            artist,
+            timestamp: ts,
+            date_time: formatSongDateTime(ts),
+            is_playing: true
+          };
         }
+      }
+    }
 
-        const isLive = Boolean(tr["@attr"] && tr["@attr"].nowplaying === "true");
-        const entry = {
-          title: title.trim(),
+    const history = [];
+    if (liveSong) history.push(liveSong);
+
+    if (listensRes.status === "fulfilled" && listensRes.value && listensRes.value.ok) {
+      const listensData = await listensRes.value.json();
+      const listens = listensData && listensData.payload && Array.isArray(listensData.payload.listens)
+        ? listensData.payload.listens
+        : [];
+      listens.forEach((listen) => {
+        const meta = listen && listen.track_metadata;
+        if (!meta || !meta.track_name || !meta.artist_name) return;
+        const artist = getCleanArtist(meta.artist_name);
+        if (!artist) return;
+        const ts = listen.listened_at ? parseInt(listen.listened_at, 10) * 1000 : Date.now();
+        history.push({
+          title: meta.track_name.trim(),
           artist,
           timestamp: ts,
           date_time: formatSongDateTime(ts),
-          is_playing: isLive
-        };
-
-        if (isLive && !liveSong) {
-          liveSong = entry;
-        }
-        history.push(entry);
+          is_playing: false
+        });
       });
-
-      const cleanHistory = sanitizeAndDedupeHistory(history).slice(0, 15);
-      const top = liveSong || cleanHistory[0];
-      return {
-        latest: top,
-        history: cleanHistory
-      };
     }
+
+    if (history.length === 0) return null;
+    const cleanHistory = sanitizeAndDedupeHistory(history).slice(0, 15);
+    const top = liveSong || cleanHistory[0];
+    return {
+      latest: top,
+      history: cleanHistory
+    };
   } catch (e) {
-    console.warn("Worker Last.fm fetch error:", e);
+    console.warn("Worker ListenBrainz fetch error:", e);
   }
   return null;
 }
 
-function getLastFmConfig(env) {
+function getListenBrainzConfig(env) {
   return {
-    username: (env && env.LASTFM_USERNAME) || DEFAULT_LASTFM_USERNAME,
-    apiKey: (env && env.LASTFM_API_KEY) || DEFAULT_LASTFM_API_KEY
+    username: (env && env.LISTENBRAINZ_USERNAME) || DEFAULT_LISTENBRAINZ_USERNAME
   };
 }
 
@@ -264,12 +278,12 @@ export default {
           historyList = edgeSongHistory;
         }
 
-        // Keep Last.fm data fresh (refresh at most every 15s unless cache is empty)
+        // Keep ListenBrainz data fresh (refresh at most every 15s unless cache is empty)
         const now = Date.now();
-        const shouldRefreshLastFm = !storedSong || historyList.length === 0 || (now - edgeLastFmFetchedAt > 15000);
-        if (shouldRefreshLastFm) {
-          edgeLastFmFetchedAt = now;
-          const cloudData = await fetchOnlineLastFmTracks(env);
+        const shouldRefreshListenBrainz = !storedSong || historyList.length === 0 || (now - edgeListenBrainzFetchedAt > 15000);
+        if (shouldRefreshListenBrainz) {
+          edgeListenBrainzFetchedAt = now;
+          const cloudData = await fetchOnlineListenBrainzTracks(env);
           if (cloudData && cloudData.latest) {
             const recentLocalLive = storedSong && storedSong.is_playing && (now - (storedSong.timestamp || 0) < 30000);
             if (cloudData.latest.is_playing || !recentLocalLive) {

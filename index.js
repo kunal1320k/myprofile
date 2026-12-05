@@ -9,11 +9,10 @@ const LINKS = [
 ];
 // ── SPOTIFY & USER CONFIGURATION ──────────────────────────────────────────
 const SPOTIFY_CONFIG = {
-  // Option 1: Last.fm 24/7 Cloud Tracker (100% Free, Works Everywhere without any apps open!)
-  lastfm: {
+  // Option 1: ListenBrainz 24/7 Cloud Tracker (100% Free, No Subscription/API Key Needed)
+  listenbrainz: {
     username: "kunal1320k",
-    apiKey: "8cb15a1d7dae6195b40a2f403fa6447f",
-    pollIntervalMs: 3500
+    pollIntervalMs: 5000
   },
 
   // Option 2: Discord ID for Lanyard real-time WebSocket / REST
@@ -80,7 +79,6 @@ const rawHistoryList = document.getElementById('raw-history-list');
 // ── ONLINE SONG STORAGE & HISTORY TRACKER ─────────────────────────────────
 const ONLINE_STORAGE_CONFIG = {
   endpoint: "https://kunal-profile-services.kunalrana1320k.workers.dev/song",
-  lastFmEndpoint: `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${encodeURIComponent(SPOTIFY_CONFIG.lastfm.username)}&api_key=${SPOTIFY_CONFIG.lastfm.apiKey}&format=json&limit=10`,
   pollIntervalMs: 15000
 };
 
@@ -257,24 +255,38 @@ function renderSongStorageUI(latestSong, isCurrentlyLive = false, historyItems =
   }
 }
 
-function syncLastFmHistory(tracks) {
-  if (!Array.isArray(tracks) || tracks.length === 0) return;
-  const history = tracks.map(tr => {
-    const title = tr.name || "Unknown Track";
-    const artist = getCleanArtist((tr.artist && (tr.artist['#text'] || tr.artist.name)) || "Unknown Artist");
-    let ts = Date.now();
-    if (tr.date && tr.date.uts) {
-      ts = parseInt(tr.date.uts, 10) * 1000;
+function syncListenBrainzHistory(listens, nowPlayingListen = null) {
+  const history = [];
+  if (nowPlayingListen && nowPlayingListen.track_metadata) {
+    const meta = nowPlayingListen.track_metadata;
+    if (meta.track_name && meta.artist_name) {
+      const ts = Date.now();
+      history.push({
+        title: meta.track_name.trim(),
+        artist: getCleanArtist(meta.artist_name),
+        timestamp: ts,
+        dateTime: formatSongDateTime(ts),
+        date_time: formatSongDateTime(ts),
+        is_playing: true
+      });
     }
-    return {
-      title: title.trim(),
-      artist: artist,
-      timestamp: ts,
-      dateTime: formatSongDateTime(ts),
-      date_time: formatSongDateTime(ts),
-      is_playing: Boolean(tr['@attr'] && tr['@attr'].nowplaying === "true")
-    };
-  });
+  }
+  if (Array.isArray(listens)) {
+    listens.forEach(listen => {
+      const meta = listen && listen.track_metadata;
+      if (!meta || !meta.track_name || !meta.artist_name) return;
+      const ts = listen.listened_at ? parseInt(listen.listened_at, 10) * 1000 : Date.now();
+      history.push({
+        title: meta.track_name.trim(),
+        artist: getCleanArtist(meta.artist_name),
+        timestamp: ts,
+        dateTime: formatSongDateTime(ts),
+        date_time: formatSongDateTime(ts),
+        is_playing: false
+      });
+    });
+  }
+  if (history.length === 0) return;
 
   const currentSong = getStoredLastPlayed();
   const unified = getUnifiedHistory(history, currentSong);
@@ -1971,9 +1983,10 @@ window.onSpotifyIframeApiReady = (IFrameAPI) => {
 
 // ── LAST.FM REAL-TIME 24/7 SPOTIFY CLOUD TRACKER ─────────────────────────
 let lastFmTrackStartTime = 0;
-let lastFmCurrentTrackKey = "";
-let lastFmNowPlayingActive = false;
-let lastFmLastSeenPlaying = 0;
+let listenBrainzCurrentTrackKey = "";
+let listenBrainzNowPlayingActive = false;
+let listenBrainzLastSeenPlaying = 0;
+let listenBrainzTrackStartTime = 0;
 let lanyardSocketActive = false;
 const artworkCache = new Map();
 
@@ -2018,115 +2031,109 @@ async function fetchArtworkAndDuration(title, artist) {
   return { artwork: "", durationMs: 0 };
 }
 
-async function fetchLastFmNowPlaying() {
+async function fetchListenBrainzNowPlaying() {
   if (isSpotifyEmbedPlaying) return;
-  if (!SPOTIFY_CONFIG.lastfm || !SPOTIFY_CONFIG.lastfm.username || !SPOTIFY_CONFIG.lastfm.apiKey) return;
+  if (!SPOTIFY_CONFIG.listenbrainz || !SPOTIFY_CONFIG.listenbrainz.username) return;
   try {
-    const url = `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${encodeURIComponent(SPOTIFY_CONFIG.lastfm.username)}&api_key=${SPOTIFY_CONFIG.lastfm.apiKey}&format=json&limit=6&_=${Date.now()}`;
-    const res = await fetch(url);
-    if (!res.ok) return;
-    const data = await res.json();
+    const user = encodeURIComponent(SPOTIFY_CONFIG.listenbrainz.username);
+    const [nowRes, listensRes] = await Promise.allSettled([
+      fetch(`https://api.listenbrainz.org/1/user/${user}/playing-now`),
+      fetch(`https://api.listenbrainz.org/1/user/${user}/listens?count=6`)
+    ]);
 
-    let currentTrack = null;
-    let tracks = [];
-    if (data && data.recenttracks && data.recenttracks.track) {
-      tracks = Array.isArray(data.recenttracks.track) ? data.recenttracks.track : [data.recenttracks.track];
-      currentTrack = tracks[0];
-
-      if (currentTrack && currentTrack['@attr'] && currentTrack['@attr'].nowplaying === "true") {
-        lastFmLastSeenPlaying = Date.now();
-        lastFmNowPlayingActive = true;
-
-        const title = currentTrack.name || "Unknown Track";
-        const artist = (currentTrack.artist && (currentTrack.artist['#text'] || currentTrack.artist.name)) || "Unknown Artist";
-        const album = (currentTrack.album && (currentTrack.album['#text'] || currentTrack.album.name)) || "";
-        
-        let albumArt = "";
-        if (currentTrack.image && Array.isArray(currentTrack.image)) {
-          const img = currentTrack.image.find(i => i.size === "extralarge") || currentTrack.image.find(i => i.size === "large") || currentTrack.image[currentTrack.image.length - 1];
-          if (img && img['#text'] && !img['#text'].includes("2a96cbd8b46e442fc41c2b86b821562f")) {
-            albumArt = img['#text'];
-          }
-        }
-
-        const trackKey = `${title}_${artist}`.toLowerCase();
-        const isSameTrack = trackKey === lastFmCurrentTrackKey;
-        if (!isSameTrack) {
-          lastFmCurrentTrackKey = trackKey;
-          lastFmTrackStartTime = Date.now();
-        }
-
-        const songUrl = currentTrack.url || `https://open.spotify.com/search/${encodeURIComponent(title + ' ' + artist)}`;
-        const elapsedMs = Math.max(0, Date.now() - lastFmTrackStartTime);
-
-        let platform = "spotify";
-        if (currentTrack.url && (currentTrack.url.includes("youtube") || currentTrack.url.includes("youtu.be"))) {
-          platform = "ytmusic";
-        }
-
-        const lastFmState = {
-          isPlaying: true,
-          title: title,
-          artist: album ? `${artist} • ${album}` : artist,
-          albumArt: albumArt || SPOTIFY_CONFIG.playlist.albumArt,
-          songUrl: songUrl,
-          progressMs: elapsedMs,
-          // Never borrow a prior song's duration. Last.fm has no dependable
-          // now-playing duration, so metadata resolves this independently.
-          durationMs: isSameTrack ? currentPlaybackState.durationMs : 0,
-          source: platform,
-          updatedAt: Date.now(),
-          timingSource: "lastfm"
-        };
-        currentPlaybackState = preservePreciseTiming(lastFmState);
-
-        renderSpotifyUI(currentPlaybackState);
-        if (tracks.length > 0) {
-          syncLastFmHistory(tracks);
-        }
-
-        // Fetch duration & fallback artwork in background
-        if (!albumArt || !currentPlaybackState.durationMs) {
-          const expectedTrack = playbackKey(currentPlaybackState);
-          fetchArtworkAndDuration(title, artist).then(meta => {
-            if (playbackKey(currentPlaybackState) !== expectedTrack) return;
-            if (meta.artwork && !albumArt && trackArt) {
-              trackArt.src = meta.artwork;
-              currentPlaybackState.albumArt = meta.artwork;
-            }
-            if (meta.durationMs) {
-              currentPlaybackState.durationMs = meta.durationMs;
-              updateProgressBar();
-              if (currentLyrics.length === 0 && !lyricsNegativeCache.has(trackKey)) {
-                fetchSyncedLyrics(title, artist, meta.durationMs);
-              }
-            }
-          });
-        }
-        return;
+    let nowListen = null;
+    if (nowRes.status === "fulfilled" && nowRes.value && nowRes.value.ok) {
+      const nowData = await nowRes.value.json();
+      const payload = nowData && nowData.payload;
+      if (payload && payload.playing_now && Array.isArray(payload.listens) && payload.listens[0]) {
+        nowListen = payload.listens[0];
       }
     }
 
-    lastFmNowPlayingActive = false;
-
-    if (currentTrack) {
-      const title = currentTrack.name || "Unknown Track";
-      const artist = (currentTrack.artist && (currentTrack.artist['#text'] || currentTrack.artist.name)) || "Unknown Artist";
-      let trackTime = Date.now();
-      if (currentTrack.date && currentTrack.date.uts) {
-        trackTime = parseInt(currentTrack.date.uts, 10) * 1000;
+    let listens = [];
+    if (listensRes.status === "fulfilled" && listensRes.value && listensRes.value.ok) {
+      const listensData = await listensRes.value.json();
+      if (listensData && listensData.payload && Array.isArray(listensData.payload.listens)) {
+        listens = listensData.payload.listens;
       }
+    }
+
+    if (nowListen && nowListen.track_metadata && nowListen.track_metadata.track_name && nowListen.track_metadata.artist_name) {
+      const meta = nowListen.track_metadata;
+      listenBrainzLastSeenPlaying = Date.now();
+      listenBrainzNowPlayingActive = true;
+
+      const title = meta.track_name.trim();
+      const artist = meta.artist_name.trim();
+      const album = (meta.release_name || "").trim();
+
+      const trackKey = `${title}_${artist}`.toLowerCase();
+      const isSameTrack = trackKey === listenBrainzCurrentTrackKey;
+      if (!isSameTrack) {
+        listenBrainzCurrentTrackKey = trackKey;
+        listenBrainzTrackStartTime = Date.now();
+      }
+
+      const songUrl = `https://open.spotify.com/search/${encodeURIComponent(title + ' ' + artist)}`;
+      const elapsedMs = Math.max(0, Date.now() - listenBrainzTrackStartTime);
+      const durationMsFromMeta = meta.additional_info && meta.additional_info.duration_ms
+        ? Number(meta.additional_info.duration_ms)
+        : 0;
+
+      const lbState = {
+        isPlaying: true,
+        title: title,
+        artist: album ? `${artist} • ${album}` : artist,
+        albumArt: SPOTIFY_CONFIG.playlist.albumArt,
+        songUrl: songUrl,
+        progressMs: elapsedMs,
+        durationMs: isSameTrack && currentPlaybackState.durationMs ? currentPlaybackState.durationMs : durationMsFromMeta,
+        source: "spotify",
+        updatedAt: Date.now(),
+        timingSource: "listenbrainz"
+      };
+      currentPlaybackState = preservePreciseTiming(lbState);
+
+      renderSpotifyUI(currentPlaybackState);
+      syncListenBrainzHistory(listens, nowListen);
+
+      if (!currentPlaybackState.durationMs || currentPlaybackState.albumArt === SPOTIFY_CONFIG.playlist.albumArt) {
+        const expectedTrack = playbackKey(currentPlaybackState);
+        fetchArtworkAndDuration(title, artist).then(metaRes => {
+          if (playbackKey(currentPlaybackState) !== expectedTrack) return;
+          if (metaRes.artwork && trackArt) {
+            trackArt.src = metaRes.artwork;
+            currentPlaybackState.albumArt = metaRes.artwork;
+          }
+          if (metaRes.durationMs) {
+            currentPlaybackState.durationMs = metaRes.durationMs;
+            updateProgressBar();
+            if (currentLyrics.length === 0 && !lyricsNegativeCache.has(trackKey)) {
+              fetchSyncedLyrics(title, artist, metaRes.durationMs);
+            }
+          }
+        });
+      }
+      return;
+    }
+
+    listenBrainzNowPlayingActive = false;
+
+    const latestListen = listens[0];
+    if (latestListen && latestListen.track_metadata && latestListen.track_metadata.track_name && latestListen.track_metadata.artist_name) {
+      const meta = latestListen.track_metadata;
+      const title = meta.track_name.trim();
+      const cleanArtist = getCleanArtist(meta.artist_name);
+      const trackTime = latestListen.listened_at ? parseInt(latestListen.listened_at, 10) * 1000 : Date.now();
       const stored = getStoredLastPlayed();
-      const cleanArtist = getCleanArtist(artist);
       if (!stored || !stored.timestamp || trackTime > stored.timestamp || (stored && stored.is_playing)) {
         saveSongOnline(title, cleanArtist, trackTime, false);
       } else {
         renderSongStorageUI(stored, false);
       }
-      syncLastFmHistory(tracks);
+      syncListenBrainzHistory(listens, null);
     }
 
-    // If Last.fm is not playing and Lanyard socket is not reporting a live song
     if (currentPlaybackState.isPlaying && !lanyardSocketActive) {
       currentPlaybackState = {
         isPlaying: false,
@@ -2138,11 +2145,11 @@ async function fetchLastFmNowPlaying() {
         durationMs: 0,
         updatedAt: Date.now()
       };
-      lastFmCurrentTrackKey = "";
+      listenBrainzCurrentTrackKey = "";
       renderSpotifyUI(currentPlaybackState);
     }
   } catch (err) {
-    console.warn("Last.fm tracker error:", err);
+    console.warn("ListenBrainz tracker error:", err);
   }
 }
 
@@ -2153,7 +2160,7 @@ if (shuffleBtn) {
     const syncIcon = document.getElementById('sync-icon');
     if (syncText) syncText.textContent = "syncing...";
     if (syncIcon) syncIcon.style.animation = "spin 0.7s linear";
-    fetchLastFmNowPlaying();
+    fetchListenBrainzNowPlaying();
     fetchLanyardRest();
     setTimeout(() => {
       if (syncText) syncText.textContent = "sync";
@@ -2220,8 +2227,8 @@ if (muteBtn) {
 }
 
 // Initialize on page load
-fetchLastFmNowPlaying();
-setInterval(fetchLastFmNowPlaying, SPOTIFY_CONFIG.lastfm.pollIntervalMs);
+fetchListenBrainzNowPlaying();
+setInterval(fetchListenBrainzNowPlaying, SPOTIFY_CONFIG.listenbrainz.pollIntervalMs);
 connectLanyard();
 renderSpotifyUI(currentPlaybackState);
 renderSongStorageUI();

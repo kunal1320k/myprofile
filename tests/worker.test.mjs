@@ -39,17 +39,24 @@ const realNow = Date.now.bind(Date);
 Date.now = () => virtualNow;
 function advance(ms) { virtualNow += ms; }
 
-// ── mock Last.fm state ───────────────────────────────────────────────────────
-let lastfmRecentTracksResponse = { recenttracks: { track: [] } };
-let lastfmStatus = 200;
-const lastfmCalls = [];
+// ── mock ListenBrainz state ──────────────────────────────────────────────────
+let lbPlayingNowResponse = { payload: { playing_now: false, listens: [] } };
+let lbListensResponse = { payload: { listens: [] } };
+let lbStatus = 200;
+const lbCalls = [];
 
 async function mockFetch(url) {
   const u = new URL(url);
-  if (u.origin === "https://ws.audioscrobbler.com") {
-    lastfmCalls.push({ method: u.searchParams.get("method"), user: u.searchParams.get("user") });
-    if (lastfmStatus !== 200) return new Response("err", { status: lastfmStatus });
-    return new Response(JSON.stringify(lastfmRecentTracksResponse), { status: 200 });
+  if (u.origin === "https://api.listenbrainz.org") {
+    lbCalls.push({ pathname: u.pathname });
+    if (lbStatus !== 200) return new Response("err", { status: lbStatus });
+    if (u.pathname.endsWith("/playing-now")) {
+      return new Response(JSON.stringify(lbPlayingNowResponse), { status: 200 });
+    }
+    if (u.pathname.endsWith("/listens")) {
+      return new Response(JSON.stringify(lbListensResponse), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
   }
   throw new Error(`mockFetch: unhandled URL ${url}`);
 }
@@ -73,38 +80,46 @@ function makeKv() {
 
 function makeEnv(overrides = {}) {
   return {
-    LASTFM_USERNAME: "kunal1320k",
-    LASTFM_API_KEY: "testapikey",
+    LISTENBRAINZ_USERNAME: "kunal1320k",
     ...overrides
   };
 }
 
 function resetAll() {
-  lastfmRecentTracksResponse = { recenttracks: { track: [] } };
-  lastfmStatus = 200;
-  lastfmCalls.length = 0;
+  lbPlayingNowResponse = { payload: { playing_now: false, listens: [] } };
+  lbListensResponse = { payload: { listens: [] } };
+  lbStatus = 200;
+  lbCalls.length = 0;
 }
 
-function lastfmTrack(name, artist, { utsSec, nowplaying = false } = {}) {
-  const tr = { name, artist: { "#text": artist } };
-  if (nowplaying) tr["@attr"] = { nowplaying: "true" };
-  if (utsSec !== undefined) tr.date = { uts: utsSec };
+function lbListen(name, artist, { utsSec } = {}) {
+  const tr = { track_metadata: { track_name: name, artist_name: artist } };
+  if (utsSec !== undefined) tr.listened_at = utsSec;
   return tr;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[1] GET /song serves Last.fm now-playing + history");
+console.log("\n[1] GET /song serves ListenBrainz now-playing + history");
 {
   resetAll();
   const worker = await freshWorker();
   const kv = makeKv();
   const env = makeEnv({ SONG_KV: kv, __worker: worker });
 
-  lastfmRecentTracksResponse = { recenttracks: { track: [
-    lastfmTrack("love.", "wave to earth", { nowplaying: true, utsSec: Math.floor(virtualNow / 1000) }),
-    lastfmTrack("Seasons", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 300 }),
-    lastfmTrack("bad luck", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 700 })
-  ] } };
+  lbPlayingNowResponse = {
+    payload: {
+      playing_now: true,
+      listens: [lbListen("love.", "wave to earth")]
+    }
+  };
+  lbListensResponse = {
+    payload: {
+      listens: [
+        lbListen("Seasons", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 300 }),
+        lbListen("bad luck", "wave to earth", { utsSec: Math.floor(virtualNow / 1000) - 700 })
+      ]
+    }
+  };
 
   const res = await worker.fetch(new Request("https://worker.example.com/song"), env, {});
   const j = await res.json();
@@ -112,7 +127,7 @@ console.log("\n[1] GET /song serves Last.fm now-playing + history");
   check("marks it playing", j.is_playing === true);
   check("history has no duplicates", j.history.length === 3, `got ${j.history.length}`);
   check("history is newest-first", j.history[0].title === "love." && j.history[2].title === "bad luck");
-  check("uses unsigned public API (no secret needed)", lastfmCalls[0] && lastfmCalls[0].method === "user.getrecenttracks" && lastfmCalls[0].user === "kunal1320k");
+  check("uses public ListenBrainz API (no secret needed)", lbCalls.length === 2 && lbCalls[0].pathname.includes("/user/kunal1320k/"));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -127,8 +142,8 @@ console.log("\n[2] now-playing preference & stale is_playing expiry");
   const seeded = { title: "old live song", artist: "x", timestamp: virtualNow, date_time: "t", is_playing: true };
   kv.store.set("last_played_song", JSON.stringify(seeded));
 
-  lastfmRecentTracksResponse = { recenttracks: { track: [
-    lastfmTrack("finished song", "y", { utsSec: Math.floor(virtualNow / 1000) - 120 })
+  lbListensResponse = { payload: { listens: [
+    lbListen("finished song", "y", { utsSec: Math.floor(virtualNow / 1000) - 120 })
   ] } };
   let res = await worker.fetch(new Request("https://worker.example.com/song"), env, {});
   let j = await res.json();
@@ -193,8 +208,8 @@ console.log("\n[4] KV write quota guard (no per-poll write storm)");
 
   // Last.fm GET /song with an unchanged track must not write either
   const before = kv.writes;
-  lastfmRecentTracksResponse = { recenttracks: { track: [
-    lastfmTrack("same song", "same artist", { nowplaying: true, utsSec: Math.floor(virtualNow / 1000) })
+  lbPlayingNowResponse = { payload: { playing_now: true, listens: [
+    lbListen("same song", "same artist")
   ] } };
   advance(120000); // clear the 60s throttle window
   for (let i = 0; i < 5; i++) {
@@ -218,11 +233,11 @@ console.log("\n[5] Last.fm outage: graceful fallback to stored song");
     body: JSON.stringify({ title: "cached song", artist: "cached artist", is_playing: false })
   }), env, {});
 
-  lastfmStatus = 503;
+  lbStatus = 503;
   const res = await worker.fetch(new Request(`${base}/song`), env, {});
   const j = await res.json();
-  check("serves cached song when Last.fm is down", j.success === true && j.title === "cached song", `${j.title} / ${j.error || "ok"}`);
-  lastfmStatus = 200;
+  check("serves cached song when ListenBrainz is down", j.success === true && j.title === "cached song", `${j.title} / ${j.error || "ok"}`);
+  lbStatus = 200;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
