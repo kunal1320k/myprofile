@@ -254,13 +254,21 @@ export default {
           const ts = typeof body.timestamp === "number" ? body.timestamp : Date.now();
           const dateTime = body.date_time || formatSongDateTime(ts);
           const isPlaying = Boolean(body.is_playing);
+          const positionMs = (typeof body.position_ms === "number" && Number.isFinite(body.position_ms) && body.position_ms >= 0)
+            ? Math.round(body.position_ms)
+            : null;
+          const durationMs = (typeof body.duration_ms === "number" && Number.isFinite(body.duration_ms) && body.duration_ms > 0)
+            ? Math.round(body.duration_ms)
+            : null;
 
           const songEntry = {
             title,
             artist,
             timestamp: ts,
             date_time: dateTime,
-            is_playing: isPlaying
+            is_playing: isPlaying,
+            ...(positionMs !== null ? { position_ms: positionMs, position_updated_at: Date.now() } : {}),
+            ...(durationMs !== null ? { duration_ms: durationMs } : {})
           };
 
           await updateSongStorageCache(songEntry, env);
@@ -350,6 +358,9 @@ export default {
             timestamp: storedSong ? storedSong.timestamp : 0,
             date_time: storedSong ? storedSong.date_time : "",
             is_playing: storedSong ? Boolean(storedSong.is_playing) : false,
+            position_ms: storedSong && typeof storedSong.position_ms === "number" ? storedSong.position_ms : 0,
+            duration_ms: storedSong && typeof storedSong.duration_ms === "number" ? storedSong.duration_ms : 0,
+            position_updated_at: storedSong && typeof storedSong.position_updated_at === "number" ? storedSong.position_updated_at : 0,
             history: historyList
           }),
           { headers: corsHeaders() }
