@@ -109,6 +109,89 @@ body.aesthetic {
       color: #551A8B
     }
 
+    .raw-main-row {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .raw-lyrics-panel {
+      display: none;
+      border: none;
+      background: transparent;
+      padding: 0;
+      margin: 0;
+      min-width: 0;
+    }
+
+    .raw-lyrics-panel.visible {
+      display: block;
+    }
+
+    .raw-lyrics-scroll {
+      height: 220px;
+      overflow-y: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      padding: 48px 4px 80px;
+      scroll-behavior: smooth;
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 78%, transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 78%, transparent 100%);
+    }
+
+    .raw-lyrics-scroll::-webkit-scrollbar {
+      display: none;
+    }
+
+    .raw-lyric-line {
+      margin: 0 0 14px;
+      padding: 0;
+      color: #000;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+      transform-origin: left center;
+      cursor: pointer;
+      user-select: text;
+      transition: opacity 0.22s ease, filter 0.25s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: opacity, filter, transform;
+    }
+
+    .raw-lyric-empty {
+      margin: 0;
+      color: #000;
+      opacity: 0.45;
+      font-family: "Times New Roman", Times, serif;
+      font-size: 14px;
+    }
+
+    @media (min-width: 768px) {
+      #raw-root {
+        max-width: 820px;
+      }
+
+      .raw-main-row {
+        flex-direction: row;
+        align-items: flex-start;
+        gap: 44px;
+      }
+
+      #raw-links {
+        flex: 0 0 230px;
+      }
+
+      .raw-lyrics-panel {
+        flex: 1 1 auto;
+        max-width: 440px;
+      }
+
+      .raw-lyrics-scroll {
+        height: 235px;
+      }
+    }
+
     .raw-meta {
       display: flex;
       flex-direction: column;
