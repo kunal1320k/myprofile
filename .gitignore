@@ -1,4 +1,14 @@
+# Existing ignores
 .freebuff/
 .DS_Store
 Thumbs.db
 node_modules/
+
+# Local tooling state
+.wrangler/
+
+# Local secret files (never commit)
+.dev.vars
+.dev.vars.*
+.env
+.env.*
