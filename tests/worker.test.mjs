@@ -1,5 +1,5 @@
-// Local test harness for the Last.fm-powered song history Worker (api/worker.js).
-// Runs the real worker code in Node with a mocked Last.fm API and a virtual
+// Local test harness for the ListenBrainz-powered song history Worker (api/worker.js).
+// Runs the real worker code in Node with a mocked ListenBrainz API and a virtual
 // clock. No network access required.
 //
 // Usage: node tests/worker.test.mjs
@@ -78,9 +78,17 @@ function makeKv() {
   };
 }
 
+const TEST_WRITE_TOKEN = "test-write-token-0123456789abcdef";
+const PROFILE_ORIGIN = "https://kunal1320k.github.io";
+
+function authHeaders(extra = {}) {
+  return { Authorization: `Bearer ${TEST_WRITE_TOKEN}`, ...extra };
+}
+
 function makeEnv(overrides = {}) {
   return {
     LISTENBRAINZ_USERNAME: "kunal1320k",
+    SONG_WRITE_TOKEN: TEST_WRITE_TOKEN,
     ...overrides
   };
 }
@@ -157,7 +165,89 @@ console.log("\n[2] now-playing preference & stale is_playing expiry");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate restart via KV");
+console.log("\n[3] Write auth, CORS, validation & XSS hardening");
+{
+  resetAll();
+  const kv = makeKv();
+  const env = makeEnv({ SONG_KV: kv });
+  const worker = await freshWorker();
+  const base = "https://worker.example.com";
+  const postSong = (body, headers = {}, targetEnv = env) => worker.fetch(new Request(`${base}/song`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body)
+  }), targetEnv, {});
+  const validSong = { title: "secure song", artist: "secure artist", is_playing: true };
+
+  let res = await postSong(validSong);
+  check("unauthenticated POST is rejected (401)", res.status === 401, `status ${res.status}`);
+  check("rejected POST does not write to KV", !kv.store.has("last_played_song"));
+
+  res = await postSong(validSong, { Authorization: `Bearer wrong-${TEST_WRITE_TOKEN}` });
+  check("wrong bearer token is rejected (401)", res.status === 401, `status ${res.status}`);
+
+  res = await postSong({ ...validSong, title: 123 }, authHeaders());
+  let j = await res.json();
+  check("non-string fields rejected without leaking internals (400)",
+    res.status === 400 && !/trim is not a function/i.test(j.error || ""), JSON.stringify(j));
+
+  res = await postSong({ ...validSong, title: "a".repeat(5000) }, authHeaders());
+  check("oversized body rejected (413)", res.status === 413, `status ${res.status}`);
+
+  res = await postSong({ ...validSong, title: "a".repeat(201) }, authHeaders());
+  check("oversized title rejected (400)", res.status === 400, `status ${res.status}`);
+
+  const envNoToken = makeEnv({ SONG_KV: kv });
+  delete envNoToken.SONG_WRITE_TOKEN;
+  res = await postSong(validSong, authHeaders(), envNoToken);
+  check("missing SONG_WRITE_TOKEN fails closed (503)", res.status === 503, `status ${res.status}`);
+
+  res = await postSong({
+    title: "<img src=x onerror=alert(1)>",
+    artist: "x",
+    date_time: "<script>alert(1)</script>",
+    is_playing: true
+  }, authHeaders());
+  j = await res.json();
+  check("valid token accepts the write", res.status === 200 && j.success === true, `status ${res.status}`);
+  check("server derives date_time instead of trusting caller input",
+    Boolean(j.stored) && j.stored.date_time !== "<script>alert(1)</script>");
+
+  // CORS: only the profile origin may read from a browser; browser POST is not allowed.
+  const preflight = await worker.fetch(new Request(`${base}/song`, {
+    method: "OPTIONS",
+    headers: { Origin: PROFILE_ORIGIN, "Access-Control-Request-Method": "GET" }
+  }), env, {});
+  check("profile origin gets exact CORS allowlist header",
+    preflight.headers.get("Access-Control-Allow-Origin") === PROFILE_ORIGIN,
+    String(preflight.headers.get("Access-Control-Allow-Origin")));
+  check("CORS preflight does not advertise POST",
+    !(preflight.headers.get("Access-Control-Allow-Methods") || "").includes("POST"));
+
+  const evilPreflight = await worker.fetch(new Request(`${base}/song`, {
+    method: "OPTIONS",
+    headers: { Origin: "https://evil.example", "Access-Control-Request-Method": "GET" }
+  }), env, {});
+  check("untrusted origin gets no CORS allow header",
+    evilPreflight.headers.get("Access-Control-Allow-Origin") === null);
+
+  const allowedGet = await worker.fetch(new Request(`${base}/song`, { headers: { Origin: PROFILE_ORIGIN } }), env, {});
+  check("GET allows profile origin and varies on Origin",
+    allowedGet.headers.get("Access-Control-Allow-Origin") === PROFILE_ORIGIN &&
+    (allowedGet.headers.get("Vary") || "").includes("Origin"));
+  const evilGet = await worker.fetch(new Request(`${base}/song`, { headers: { Origin: "https://evil.example" } }), env, {});
+  check("GET does not allow untrusted origins", evilGet.headers.get("Access-Control-Allow-Origin") === null);
+
+  const putRes = await worker.fetch(new Request(`${base}/song`, {
+    method: "PUT",
+    headers: authHeaders(),
+    body: "{}"
+  }), env, {});
+  check("unsupported /song method rejected (405)", putRes.status === 405, `status ${putRes.status}`);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[4] POST /song stores, dedupes and caps history; survives isolate restart via KV");
 {
   resetAll();
   const kv = makeKv();
@@ -168,6 +258,7 @@ console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate
   for (let i = 0; i < 20; i++) {
     const res = await workerA.fetch(new Request(`${base}/song`, {
       method: "POST",
+      headers: authHeaders(),
       body: JSON.stringify({ title: `song ${i}`, artist: `artist ${i}`, is_playing: true })
     }), env, {});
     const j = await res.json();
@@ -187,6 +278,7 @@ console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate
   advance(5000);
   await workerC.fetch(new Request(`${base}/song`, {
     method: "POST",
+    headers: authHeaders(),
     body: JSON.stringify({ title: "new cold song", artist: "cold artist", is_playing: true, timestamp: virtualNow })
   }), env, {});
   lbListensResponse = {
@@ -201,12 +293,12 @@ console.log("\n[3] POST /song stores, dedupes and caps history; survives isolate
     `got ${jC.history.slice(0, 3).map(x => x.title).join(", ")}`);
 
   // POST with missing fields is rejected cleanly
-  const bad = await workerA.fetch(new Request(`${base}/song`, { method: "POST", body: JSON.stringify({ title: "x" }) }), env, {});
+  const bad = await workerA.fetch(new Request(`${base}/song`, { method: "POST", headers: authHeaders(), body: JSON.stringify({ title: "x" }) }), env, {});
   check("POST without artist rejected (400)", bad.status === 400);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[4] KV write quota guard (no per-poll write storm)");
+console.log("\n[5] KV write quota guard (no per-poll write storm)");
 {
   resetAll();
   const kv = makeKv();
@@ -218,6 +310,7 @@ console.log("\n[4] KV write quota guard (no per-poll write storm)");
   for (let i = 0; i < 40; i++) {
     await worker.fetch(new Request(`${base}/song`, {
       method: "POST",
+      headers: authHeaders(),
       body: JSON.stringify({ title: "same song", artist: "same artist", is_playing: true, timestamp: virtualNow })
     }), env, {});
     advance(15000);
@@ -238,7 +331,7 @@ console.log("\n[4] KV write quota guard (no per-poll write storm)");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[5] Last.fm outage: graceful fallback to stored song");
+console.log("\n[6] ListenBrainz outage: graceful fallback to stored song");
 {
   resetAll();
   const kv = makeKv();
@@ -248,6 +341,7 @@ console.log("\n[5] Last.fm outage: graceful fallback to stored song");
 
   await worker.fetch(new Request(`${base}/song`, {
     method: "POST",
+    headers: authHeaders(),
     body: JSON.stringify({ title: "cached song", artist: "cached artist", is_playing: false })
   }), env, {});
 
@@ -259,7 +353,7 @@ console.log("\n[5] Last.fm outage: graceful fallback to stored song");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-console.log("\n[6] visitor counter & root endpoint");
+console.log("\n[7] visitor counter & root endpoint");
 {
   resetAll();
   const worker = await freshWorker();
@@ -283,6 +377,29 @@ console.log("\n[6] visitor counter & root endpoint");
 
   const status = await worker.fetch(new Request(`${base}/scrobble/status`), env, {});
   check("removed /scrobble/status now falls through to root", status.status === 200 && (await status.json()).service === "kunal-profile-services");
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log("\n[8] Frontend XSS & write hardening");
+{
+  const indexSrc = fs.readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  const htmlSrc = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+  check("history is rendered with textContent, never innerHTML",
+    !/rawHistoryList\.innerHTML\s*=/.test(indexSrc) &&
+    indexSrc.includes("titleSpan.textContent = item.title") &&
+    indexSrc.includes("artistSpan.textContent = item.artist"));
+  check("public frontend never writes to the shared Worker",
+    !/saveSongOnline/.test(indexSrc) &&
+    !/fetch\s*\(\s*ONLINE_STORAGE_CONFIG\.endpoint[\s\S]{0,200}?method:\s*["']POST["']/.test(indexSrc));
+
+  const cspMatch = htmlSrc.match(/http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]+)"/i);
+  const csp = cspMatch ? cspMatch[1] : "";
+  const scriptSrc = (csp.match(/script-src([^;]+)/) || [])[1] || "";
+  check("CSP meta tag is present", Boolean(csp));
+  check("CSP blocks inline script execution", Boolean(scriptSrc) && !/unsafe-inline/.test(scriptSrc));
+  check("CSP blocks objects, base-uri hijacking, and form exfiltration",
+    /object-src 'none'/.test(csp) && /base-uri 'none'/.test(csp) && /form-action 'none'/.test(csp));
 }
 
 // ── summary ──────────────────────────────────────────────────────────────────

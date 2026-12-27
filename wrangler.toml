@@ -2,9 +2,18 @@ name = "kunal-profile-services"
 main = "api/worker.js"
 compatibility_date = "2026-08-16"
 
-# No cron trigger needed: scrobbling is done by Last.fm's official Spotify
-# connection (last.fm/settings/applications -> Connect Spotify), and /song
-# fetches Last.fm fresh on request.
+# No cron trigger needed: the Worker reads public ListenBrainz data for the
+# profile on demand, and trusted sync clients (desktop script / Revera) push
+# now-playing updates via POST /song.
+
+# Required for writes: set once with `npx wrangler secret put SONG_WRITE_TOKEN`
+# (a random secret of at least 16 characters). If it is missing, POST /song
+# fails closed with HTTP 503. Do not put the token in this file.
+
+# Optional: comma-separated browser origins allowed to call GET endpoints.
+# Defaults to https://kunal1320k.github.io when unset.
+# [vars]
+# ALLOWED_ORIGINS = "https://kunal1320k.github.io"
 
 # Optional: Cloudflare KV persists the song history across edge isolates
 # (without it, history lives in a warm isolate's memory only).

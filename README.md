@@ -4,72 +4,113 @@ Personal profile site (GitHub Pages: `index.html` / `index.js` / `index.css`) pl
 Cloudflare Worker (`api/worker.js`) that powers the "now playing" widget, song history,
 and visitor counter.
 
-**Live Worker:** https://kunal-profile-services.kunalrana1320k.workers.dev
+- **Live site:** https://kunal1320k.github.io/myprofile/
+- **Live Worker:** https://kunal-profile-services.kunalrana1320k.workers.dev
 
 ---
 
-## How scrobbling works (no API keys needed!)
+## How playback sync works
 
-Scrobbling is handled by **Last.fm's official Spotify connection** — not by this repo:
+- The Worker reads public **ListenBrainz** data for the profile's `now playing` and
+  recent-listens list. No API key is required for reads.
+- Trusted sync clients can push a track to the Worker with an authenticated
+  `POST /song`. This is used by:
+  - `scripts/spotify-sync.ps1` (Spotify Desktop on Windows via SMTC)
+  - the separate Revera extension (must send the same bearer token)
+- The public profile page only **reads** from the Worker and caches playback locally in
+  the visitor's browser. It never writes to the shared Worker.
 
-1. Go to **https://www.last.fm/settings/applications**
-2. Click **Connect** next to Spotify and approve it.
+## Security model
 
-That's it. From then on, everything you play on Spotify — desktop app, mobile app,
-web player, even Spotify Connect devices — is scrobbled to Last.fm automatically.
+- **Read endpoints** (`GET /song`, `/last-played`, `/history`) are public. Browser CORS
+  is restricted to `https://kunal1320k.github.io` by default. Override with a
+  comma-separated `ALLOWED_ORIGINS` Worker variable if the site moves to another origin.
+- **Write endpoints** (`POST /song`, `/last-played`, `/history`) require
+  `Authorization: Bearer <SONG_WRITE_TOKEN>`. If `SONG_WRITE_TOKEN` is missing or
+  shorter than 16 characters, writes fail closed with `503`.
+- **Input limits:** JSON body max 4 KB, `title` and `artist` max 200 characters each.
+  `date_time` is always computed by the Worker and never taken from the request.
+- **Frontend:** listening history is built with DOM APIs and `textContent` (never raw
+  `innerHTML`). A Content-Security-Policy meta tag blocks inline script execution,
+  plugins, base-URL hijacking, and form exfiltration. The policy allows `'unsafe-eval'`
+  only because Spotify's own IFrame API bundle needs it.
+- `POST /visitor` remains mock/unauthenticated in-memory state; the current site does
+  not use it for anything sensitive.
 
-Notes:
+## First-time setup
 
-- If scrobbles ever silently stop, reconnect Spotify on that same page (Last.fm
-  re-imports your last ~50 tracks; older gap is lost).
-- Do **not** also enable any old in-app "Scrobble to Last.fm" setting inside Spotify —
-  two scrobblers to one account cause duplicate scrobbles.
-- Last.fm only counts a track once you've played half of it (or 4 minutes, whichever
-  comes first); tracks ≤ 30 seconds never scrobble.
+1. Generate a random token (32 bytes hex).
 
-The Worker only **displays** what Last.fm already knows: `GET /song` reads the public
-`user.getrecenttracks` API (unsigned, uses the API key baked into `api/worker.js` —
-no secret, no OAuth, no KV required to function).
+   Linux/macOS/Git Bash:
 
-## Deploy
+   ```bash
+   openssl rand -hex 32
+   ```
 
-```bash
-npx wrangler deploy
-```
+   Windows PowerShell 5.1+:
 
-Zero secrets, zero cron, zero KV needed. Optionally bind a KV namespace
-(`wrangler.toml` comments) so song history survives worker restarts.
+   ```powershell
+   $b = New-Object byte[] 32
+   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+   ($b | ForEach-Object { $_.ToString('x2') }) -join ''
+   ```
+
+2. Store it as a Worker secret and deploy:
+
+   ```bash
+   npx wrangler secret put SONG_WRITE_TOKEN
+   npx wrangler deploy
+   ```
+
+   The secret persists across later `wrangler deploy` runs. Keep a copy in your
+   password manager; it cannot be read back from Cloudflare.
+
+3. Configure trusted writers with the same token:
+
+   - **Desktop sync:** set a user environment variable and reopen your apps/terminal,
+     or pass `-WorkerToken` directly:
+
+     ```powershell
+     setx SONG_WRITE_TOKEN "your-token-here"
+     ```
+
+     Then launch Spotify from the shortcut created by
+     `scripts/setup-spotify-launcher.ps1`.
+
+   - **Revera extension:** update the standalone extension to send
+     `Authorization: Bearer <token>` on `POST /song`, then enter the token in its
+     settings. Older builds that do not send the header will receive `401`.
+
+4. Optional KV persistence: create a KV namespace and uncomment/add the binding in
+   `wrangler.toml`:
+
+   ```toml
+   [[kv_namespaces]]
+   binding = "SONG_KV"
+   id = "<your-kv-namespace-id>"
+   ```
 
 ## Endpoints
 
-| Endpoint | Description |
-| --- | --- |
-| `GET /song` `/last-played` `/history` | current/last played song + history (Last.fm + KV merge) |
-| `POST /song` | save a played song to storage (used by the site) |
-| `GET/POST /visitor` | visitor counter |
+| Endpoint | Auth | Description |
+| --- | --- | --- |
+| `GET /song` `/last-played` `/history` | Public (site-origin CORS) | Current/last played song + history |
+| `POST /song` `/last-played` `/history` | Bearer `SONG_WRITE_TOKEN` | Save a played track (trusted sync clients only) |
+| `GET/POST /visitor` | Public | Legacy in-memory visitor counter |
 
 ## Local tests
-
-The worker runs against a mocked Last.fm API with a virtual clock — no network needed:
 
 ```bash
 node tests/worker.test.mjs
 ```
 
+The suite covers ListenBrainz reads, write authentication, CORS allowlisting, input
+validation, frontend XSS/write regressions, KV persistence, and fallback behavior. It
+runs offline with mocked ListenBrainz/KV state.
+
 ## Auto-deploy
 
-`.github/workflows/deploy-worker.yml` runs the tests and deploys the Worker on every
-push to `main` that touches `api/**` or `wrangler.toml` — add `CLOUDFLARE_API_TOKEN`
-as a repository secret to enable it (it skips harmlessly if absent).
-
----
-
-### History: the removed DIY scrobbler
-
-Earlier versions of this Worker contained a Spotify OAuth → Last.fm scrobbler
-(cron polled `currently-playing` + `recently-played` every minute and signed
-`track.scrobble` calls with MD5 api_sig). It was removed in favour of Last.fm's
-official Spotify connection, which needs no Spotify app, client id/secret, session
-keys or cron. If you ever want it back, see git history before commit
-"refactor(scrobbler): remove Discord/Lanyard fallback — Spotify OAuth only" and
-the Last.fm-only commit that followed it.
+- `.github/workflows/static.yml` publishes the repository to GitHub Pages on pushes to
+  `main`.
+- `.github/workflows/deploy-worker.yml` runs the tests and deploys the Worker when
+  `CLOUDFLARE_API_TOKEN` is configured as a repository secret.

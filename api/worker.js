@@ -7,13 +7,22 @@
 //
 // Endpoints:
 //   GET  /                    -> Service status & available endpoints
-//   GET  /song                -> Current/last played song and online history (from Last.fm + KV)
-//   POST /song                -> Save played song to online storage
+//   GET  /song                -> Current/last played song and online history (ListenBrainz + KV)
+//   POST /song                -> Save played song (requires Authorization: Bearer <SONG_WRITE_TOKEN>)
 //   GET  /visitor             -> Visitor counter
 //   POST /visitor             -> Visitor counter increment
+//
+// Required secret for writes:
+//   SONG_WRITE_TOKEN          -> random secret (>= 16 chars) set with `wrangler secret put`
+// Optional vars:
+//   ALLOWED_ORIGINS           -> comma-separated browser origins allowed to read the API
 
 const LISTENBRAINZ_API_ROOT = "https://api.listenbrainz.org/1/user/";
 const DEFAULT_LISTENBRAINZ_USERNAME = "kunal1320k";
+const DEFAULT_ALLOWED_ORIGINS = ["https://kunal1320k.github.io"];
+const MAX_SONG_BODY_BYTES = 4096;
+const MAX_SONG_FIELD_LENGTH = 200;
+const MIN_WRITE_TOKEN_LENGTH = 16;
 
 // In-memory Edge fallback cache (persists in warm worker isolates; bind SONG_KV for durable persistence)
 let edgeLastPlayed = null;
@@ -27,15 +36,61 @@ const inMemoryVisitors = new Set();
 let lastSongKvWriteAt = 0;
 let lastSongKvSignature = "";
 
-function corsHeaders(extra = {}) {
-  return {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+function getAllowedOrigins(env) {
+  const configured = env && typeof env.ALLOWED_ORIGINS === "string" ? env.ALLOWED_ORIGINS : "";
+  const origins = configured.split(",").map((origin) => origin.trim()).filter(Boolean);
+  return origins.length > 0 ? origins : DEFAULT_ALLOWED_ORIGINS;
+}
+
+function corsHeaders(request, env, extra = {}) {
+  const requestOrigin = request && request.headers ? request.headers.get("Origin") : null;
+  const allowedOrigin = requestOrigin && getAllowedOrigins(env).includes(requestOrigin) ? requestOrigin : null;
+  const headers = {
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "600",
     "Content-Type": "application/json",
     "Cache-Control": "public, max-age=5, s-maxage=5",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
     ...extra
   };
+  if (allowedOrigin) {
+    headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    headers["Vary"] = "Origin";
+  }
+  return headers;
+}
+
+function errorResponse(request, env, status, message, extraHeaders = {}) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: corsHeaders(request, env, { "Cache-Control": "no-store", ...extraHeaders })
+  });
+}
+
+async function sha256Bytes(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return new Uint8Array(digest);
+}
+
+async function timingSafeEqual(a, b) {
+  const [hashA, hashB] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
+  let diff = 0;
+  for (let i = 0; i < hashA.length; i++) diff |= hashA[i] ^ hashB[i];
+  return diff === 0;
+}
+
+async function authorizeSongWrite(request, env) {
+  const expected = env && typeof env.SONG_WRITE_TOKEN === "string" ? env.SONG_WRITE_TOKEN.trim() : "";
+  if (expected.length < MIN_WRITE_TOKEN_LENGTH) return { ok: false, configured: false };
+
+  const header = (request.headers.get("Authorization") || "").trim();
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match) return { ok: false, configured: true };
+
+  const ok = await timingSafeEqual(match[1].trim(), expected);
+  return { ok, configured: true };
 }
 
 function getCleanArtist(raw) {
@@ -64,9 +119,10 @@ function sanitizeAndDedupeHistory(items) {
   const seen = new Set();
   const result = [];
   for (const item of items) {
-    if (!item || !item.title || !item.artist) continue;
-    const cleanArtist = getCleanArtist(item.artist);
+    if (!item || typeof item.title !== "string" || typeof item.artist !== "string") continue;
     const cleanTitle = item.title.trim();
+    const cleanArtist = getCleanArtist(item.artist);
+    if (!cleanTitle || !cleanArtist) continue;
     if (cleanTitle.toLowerCase().includes("angrexxxxi") && cleanArtist.toLowerCase().includes("playlist")) continue;
 
     const key = normalizeTrackKey(cleanTitle, cleanArtist);
@@ -234,51 +290,98 @@ export default {
     const path = url.pathname.toLowerCase().replace(/\/+$/, "") || "/";
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { headers: corsHeaders() });
+      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
 
     // ── 1. ONLINE SONG STORAGE ENDPOINTS (/song, /last-played, /history) ──────
     if (path === "/song" || path === "/last-played" || path === "/history") {
       if (request.method === "POST") {
+        const auth = await authorizeSongWrite(request, env);
+        if (!auth.configured) {
+          return errorResponse(request, env, 503, "Song write endpoint is not configured");
+        }
+        if (!auth.ok) {
+          return errorResponse(request, env, 401, "Unauthorized", { "WWW-Authenticate": "Bearer" });
+        }
+
+        const declaredLength = Number(request.headers.get("Content-Length"));
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_SONG_BODY_BYTES) {
+          return errorResponse(request, env, 413, "Request body too large");
+        }
+
+        let rawBody;
         try {
-          const body = await request.json();
-          if (!body || !body.title || !body.artist) {
-            return new Response(
-              JSON.stringify({ error: "Missing required fields: title, artist" }),
-              { status: 400, headers: corsHeaders() }
-            );
-          }
+          rawBody = await request.text();
+        } catch (_) {
+          return errorResponse(request, env, 400, "Unable to read request body");
+        }
+        if (new TextEncoder().encode(rawBody).byteLength > MAX_SONG_BODY_BYTES) {
+          return errorResponse(request, env, 413, "Request body too large");
+        }
 
-          const title = body.title.trim();
-          const artist = getCleanArtist(body.artist);
-          const ts = typeof body.timestamp === "number" ? body.timestamp : Date.now();
-          const dateTime = body.date_time || formatSongDateTime(ts);
-          const isPlaying = Boolean(body.is_playing);
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (_) {
+          return errorResponse(request, env, 400, "Invalid JSON body");
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return errorResponse(request, env, 400, "Invalid JSON body");
+        }
 
-          const songEntry = {
-            title,
-            artist,
-            timestamp: ts,
-            date_time: dateTime,
-            is_playing: isPlaying
-          };
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        const rawArtist = typeof body.artist === "string" ? body.artist.trim() : "";
+        if (!title || !rawArtist) {
+          return errorResponse(request, env, 400, "Missing required fields: title, artist");
+        }
+        if (title.length > MAX_SONG_FIELD_LENGTH || rawArtist.length > MAX_SONG_FIELD_LENGTH) {
+          return errorResponse(
+            request,
+            env,
+            400,
+            `title and artist must be at most ${MAX_SONG_FIELD_LENGTH} characters`
+          );
+        }
 
+        const artist = getCleanArtist(rawArtist);
+        if (!artist) {
+          return errorResponse(request, env, 400, "Missing required fields: title, artist");
+        }
+
+        const rawTimestamp = typeof body.timestamp === "number" && Number.isFinite(body.timestamp) && body.timestamp > 0
+          ? body.timestamp
+          : Date.now();
+        const ts = rawTimestamp < 1e11 ? rawTimestamp * 1000 : rawTimestamp;
+
+        const songEntry = {
+          title,
+          artist,
+          timestamp: ts,
+          date_time: formatSongDateTime(ts),
+          is_playing: Boolean(body.is_playing)
+        };
+
+        try {
           await updateSongStorageCache(songEntry, env);
-
           return new Response(
             JSON.stringify({
               success: true,
               stored: songEntry,
               history: edgeSongHistory
             }),
-            { headers: corsHeaders({ "Cache-Control": "no-store" }) }
+            { headers: corsHeaders(request, env, { "Cache-Control": "no-store" }) }
           );
         } catch (err) {
-          return new Response(
-            JSON.stringify({ error: err.message || "Failed to parse JSON body" }),
-            { status: 400, headers: corsHeaders() }
-          );
+          console.error("Worker song write error:", err);
+          return errorResponse(request, env, 500, "Internal server error");
         }
+      }
+
+      if (request.method !== "GET") {
+        return new Response(JSON.stringify({ error: "Method not allowed" }), {
+          status: 405,
+          headers: corsHeaders(request, env, { "Cache-Control": "no-store", Allow: "GET, POST, OPTIONS" })
+        });
       }
 
       try {
@@ -353,12 +456,13 @@ export default {
             is_playing: storedSong ? Boolean(storedSong.is_playing) : false,
             history: historyList
           }),
-          { headers: corsHeaders() }
+          { headers: corsHeaders(request, env) }
         );
       } catch (err) {
+        console.error("Worker /song read error:", err);
         return new Response(
-          JSON.stringify({ success: false, error: err.message }),
-          { status: 500, headers: corsHeaders() }
+          JSON.stringify({ success: false, error: "Internal server error" }),
+          { status: 500, headers: corsHeaders(request, env, { "Cache-Control": "no-store" }) }
         );
       }
     }
@@ -366,7 +470,10 @@ export default {
     // ── 2. VISITOR COUNTER ENDPOINT (/visitor) ────────────────────────────────
     if (path === "/visitor") {
       if (request.method !== "POST" && request.method !== "GET") {
-        return new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405, headers: corsHeaders() });
+        return new Response(JSON.stringify({ error: "Method not allowed" }), {
+          status: 405,
+          headers: corsHeaders(request, env, { "Cache-Control": "no-store", Allow: "GET, POST, OPTIONS" })
+        });
       }
 
       try {
@@ -380,10 +487,14 @@ export default {
 
         return new Response(
           JSON.stringify({ count: inMemoryCount, counted: isNew }),
-          { headers: corsHeaders({ "Cache-Control": "no-store" }) }
+          { headers: corsHeaders(request, env, { "Cache-Control": "no-store" }) }
         );
       } catch (e) {
-        return new Response(JSON.stringify({ count: 17, error: e.message }), { headers: corsHeaders() });
+        console.error("Worker /visitor error:", e);
+        return new Response(
+          JSON.stringify({ count: inMemoryCount, error: "Internal server error" }),
+          { headers: corsHeaders(request, env, { "Cache-Control": "no-store" }) }
+        );
       }
     }
 
@@ -399,7 +510,7 @@ export default {
           visitor: "/visitor"
         }
       }),
-      { headers: corsHeaders() }
+      { headers: corsHeaders(request, env) }
     );
   }
 };

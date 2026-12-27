@@ -8,6 +8,7 @@
 #>
 param(
   [string]$WorkerEndpoint = "https://kunal-profile-services.kunalrana1320k.workers.dev/song",
+  [string]$WorkerToken = $env:SONG_WRITE_TOKEN,
   [string]$ListenBrainzToken = $env:LISTENBRAINZ_TOKEN,
   [int]$PollIntervalSeconds = 2,
   [int]$HeartbeatSeconds = 15,
@@ -85,6 +86,11 @@ try {
 
   function Post-WorkerSong([string]$title, [string]$artist, [bool]$isPlaying) {
     try {
+      if ([string]::IsNullOrWhiteSpace($WorkerToken)) {
+        Log-Info "Worker POST skipped: set SONG_WRITE_TOKEN or pass -WorkerToken."
+        return $false
+      }
+
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       $payload = @{
         title = $title
@@ -93,8 +99,9 @@ try {
         timestamp = $nowMs
       } | ConvertTo-Json -Compress
 
+      $headers = @{ Authorization = "Bearer $($WorkerToken.Trim())" }
       $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
-      Invoke-RestMethod -Uri $WorkerEndpoint -Method Post -ContentType "application/json; charset=utf-8" -Body $bytes -TimeoutSec 8 | Out-Null
+      Invoke-RestMethod -Uri $WorkerEndpoint -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bytes -TimeoutSec 8 | Out-Null
       return $true
     } catch {
       Log-Info "Worker POST warning: $($_.Exception.Message)"

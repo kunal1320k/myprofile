@@ -260,7 +260,18 @@ function renderSongStorageUI(latestSong, isCurrentlyLive = false, historyItems =
       const historyKey = history.map(item => `${item.title}:::${item.artist}`).join('|||');
       if (rawHistoryList.dataset.currentKey !== historyKey) {
         rawHistoryList.dataset.currentKey = historyKey;
-        rawHistoryList.innerHTML = history.map(item => `<li><span style="font-weight:500;">${item.title}</span> — <span>${item.artist}</span></li>`).join('');
+        // Build nodes with textContent so track metadata can never be parsed as HTML.
+        const rows = history.map(item => {
+          const li = document.createElement('li');
+          const titleSpan = document.createElement('span');
+          titleSpan.style.fontWeight = '500';
+          titleSpan.textContent = item.title;
+          const artistSpan = document.createElement('span');
+          artistSpan.textContent = item.artist;
+          li.append(titleSpan, ' — ', artistSpan);
+          return li;
+        });
+        rawHistoryList.replaceChildren(...rows);
       }
       if (rawHistoryDetails && rawHistoryDetails.style.display !== "block") {
         rawHistoryDetails.style.display = "block";
@@ -316,10 +327,10 @@ function syncListenBrainzHistory(listens, nowPlayingListen = null) {
   }
 }
 
-// Save song to online storage (and local cache fallback)
-let lastSavedOnlineKey = "";
-
-async function saveSongOnline(title, rawArtist, timestamp, isCurrentlyLive = false) {
+// Cache a song locally for the visitor's current view. Public browser clients must
+// never write to the shared Worker; the Worker reads ListenBrainz on its own and
+// accepts writes only from authenticated sync clients.
+function saveSongLocally(title, rawArtist, timestamp, isCurrentlyLive = false) {
   if (!title || !rawArtist) return;
   const cleanTitle = title.trim();
   const cleanArtist = getCleanArtist(rawArtist);
@@ -341,45 +352,11 @@ async function saveSongOnline(title, rawArtist, timestamp, isCurrentlyLive = fal
   const unified = getUnifiedHistory([songEntry], songEntry);
   renderSongStorageUI(songEntry, isCurrentlyLive, unified);
 
-  // Update local cache
+  // Update local cache only (never the shared Worker)
   try {
     localStorage.setItem(STORAGE_KEYS.LAST_PLAYED, JSON.stringify(songEntry));
     localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(unified));
   } catch (_) {}
-
-  // Deduplicate network POST requests: don't POST repeatedly if same song & live state
-  const saveKey = `${cleanTitle}:::${cleanArtist}:::${isCurrentlyLive}:::${Math.floor(ts / 120000)}`;
-  if (saveKey === lastSavedOnlineKey) {
-    return;
-  }
-  lastSavedOnlineKey = saveKey;
-
-  // Post to Cloudflare Worker online storage
-  try {
-    fetch(ONLINE_STORAGE_CONFIG.endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: cleanTitle,
-        artist: cleanArtist,
-        timestamp: ts,
-        date_time: formatted,
-        is_playing: isCurrentlyLive
-      })
-    }).then(res => res.json()).then(data => {
-      if (data && data.history && Array.isArray(data.history)) {
-        const unifiedOnline = getUnifiedHistory(data.history, songEntry);
-        renderSongStorageUI(songEntry, isCurrentlyLive, unifiedOnline);
-        try {
-          localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(unifiedOnline));
-        } catch (_) {}
-      }
-    }).catch(err => {
-      console.warn("Online storage Worker POST warning:", err);
-    });
-  } catch (err) {
-    console.warn("Online storage POST error:", err);
-  }
 }
 
 // Fetch from online storage
@@ -1262,7 +1239,7 @@ function renderSpotifyUI(state) {
         rawSpotifyText.textContent = liveText;
       }
     }
-    saveSongOnline(state.title, cleanArtist, Date.now(), true);
+    saveSongLocally(state.title, cleanArtist, Date.now(), true);
 
     // Fetch live lyrics for currently playing track
     if (state.title) {
@@ -2080,7 +2057,7 @@ function onSpotifyEmbedEvent(data) {
   const positionMs = typeof data.position === 'number' ? data.position : 0;
 
   if (isPlaying) {
-    saveSongOnline(title, artist, Date.now(), true);
+    saveSongLocally(title, artist, Date.now(), true);
     if (themeAudio && !themeAudio.paused) {
       themeAudio.pause();
     }
@@ -2320,7 +2297,7 @@ async function fetchListenBrainzNowPlaying() {
       const trackTime = latestListen.listened_at ? parseInt(latestListen.listened_at, 10) * 1000 : Date.now();
       const stored = getStoredLastPlayed();
       if (!stored || !stored.timestamp || trackTime > stored.timestamp) {
-        saveSongOnline(title, cleanArtist, trackTime, false);
+        saveSongLocally(title, cleanArtist, trackTime, false);
       } else {
         renderSongStorageUI(stored, Boolean(workerNowPlayingActive));
       }
