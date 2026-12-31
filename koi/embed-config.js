@@ -6,7 +6,7 @@
   if (q.get("embed") !== "1") return;
 
   var narrow = window.innerWidth < 420;
-  CONFIG.embed = { noBoat: true, noClouds: true };
+  CONFIG.embed = { noBoat: true, noClouds: true, theme: "midnight" };
   // The cloud-shadow field is tuned for the full-size world. In the small
   // embed its hard two-tone threshold turns into large rectangular patches,
   // so keep the lighting even instead.

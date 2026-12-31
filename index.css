@@ -123,7 +123,7 @@ body.aesthetic {
       min-height: 190px;
       overflow: hidden;
       border: 1.5px solid #000;
-      background: #17383f;
+      background: #141b36;
     }
 
     .raw-pond-panel iframe {
@@ -208,6 +208,40 @@ body.aesthetic {
 
       .raw-lyrics-scroll {
         height: 235px;
+      }
+    }
+
+    /* Desktop: links | koi pond | lyrics share one top-aligned row so live
+       lyrics sit beside the pond instead of being pushed below it. */
+    @media (min-width: 960px) {
+      #raw-root {
+        max-width: 1280px;
+      }
+
+      .raw-main-row {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: flex-start;
+        gap: clamp(24px, 2.5vw, 36px);
+      }
+
+      #raw-links {
+        flex: 0 0 230px;
+      }
+
+      .raw-pond-panel {
+        flex: 1 1 0;
+        height: clamp(280px, 27vw, 400px);
+      }
+
+      .raw-lyrics-panel {
+        flex: 0 0 clamp(280px, 26vw, 340px);
+        width: auto;
+        max-width: none;
+      }
+
+      .raw-lyrics-scroll {
+        height: clamp(235px, 24vw, 320px);
       }
     }
 

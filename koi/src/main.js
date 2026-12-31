@@ -931,7 +931,7 @@ function installBarExtras() {
       if (Pond.paintMood) Pond.paintMood();
     });
   }
-  setMood((CONFIG.mood && CONFIG.mood.name) || "sunny");
+  setMood((CONFIG.embed && CONFIG.embed.theme) || (CONFIG.mood && CONFIG.mood.name) || "sunny");
 }
 
 // One menu behaviour for both the frame-rate and the mood buttons: open on

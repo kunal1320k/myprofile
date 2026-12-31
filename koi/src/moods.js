@@ -82,9 +82,21 @@ const MOODS = {
     cloud: 0.26, rain: 1, warm: [0.92, 0.98, 1.10], vignette: 0.16,
     sunPower: 0.85, cloudSoft: 0.30,
   },
+  midnight: {
+    // A deeper blue night than moonlight: cool moonlit water up top fading to
+    // dark indigo, still bright enough for the koi and pads to read clearly.
+    label: "Midnight",
+    skyTop: "#c8d6ff", skyBot: "#35446f", skyAmt: 0.90, mist: 0.14,
+    glint: 1.15, bloom: 1.40,
+    glintCol: "#c6d6ff",
+    desat: 0.26,
+    exposure: 0.88, contrast: 1.12,
+    cloud: 0.22, rain: 0, warm: [0.90, 0.97, 1.12], vignette: 0.20,
+    sunPower: 0.78, moon: 0.28, moonCol: "#c6d6ff",
+  },
 };
 
-const MOOD_ORDER = ["sunny", "clear", "mist", "sunset", "moonlit", "rain"];
+const MOOD_ORDER = ["sunny", "clear", "mist", "sunset", "moonlit", "midnight", "rain"];
 
 function currentMood() {
   return CONFIG.mood || MOODS.sunny;
