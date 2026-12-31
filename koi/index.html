@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Koi no yume — a pixel koi pond</title>
+<meta name="description" content="Koi no yume: a pixel-art koi pond in WebGL 2. Procedural koi, minnows, dragonflies, lily pads, a real flow field and recorded water. No sprites on disk, everything painted at runtime." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231d4a52'/%3E%3Ccircle cx='11' cy='8' r='4' fill='%23e8e2d4'/%3E%3Ccircle cx='11' cy='7' r='1.6' fill='%23c9401f'/%3E%3C/svg%3E" />
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #17383f; }
+  body {
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-user-select: none; user-select: none;
+    touch-action: none;
+  }
+  #pond {
+    display: block;
+    width: 100%; height: 100%;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .hud { position: fixed; transition: opacity 0.35s ease; }
+  .hud.hidden { opacity: 0; pointer-events: none; }
+  /* A way back. On a phone there is no keyboard, so hiding the bar used to be a
+     one way door. This tab lives outside .hud and only exists while the UI is
+     hidden. */
+  body:not(.touch-ui) #reveal { display: none; }
+  #reveal {
+    position: fixed;
+    right: 14px;
+    top: calc(14px + env(safe-area-inset-top, 0px));
+    width: 48px; height: 48px;
+    display: grid; place-items: center;
+    padding: 0;
+    border-radius: 15px;
+    border: 1px solid rgba(250, 250, 250, 0.16);
+    background: rgba(12, 24, 28, 0.52);
+    color: rgba(250, 250, 250, 0.88);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+    pointer-events: none;
+    transition: opacity 0.24s ease, transform 0.24s ease, background 0.2s ease;
+    z-index: 70;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body.ui-hidden #reveal { opacity: 0.92; transform: none; pointer-events: auto; }
+  #reveal:hover { background: rgba(20, 38, 44, 0.72); }
+  #reveal:active { transform: scale(0.93); }
+  #reveal svg { width: 20px; height: 20px; display: block; }
+  /* A live copy of the bar, scaled between the bar rect and the tab rect. The
+     real bar and the tab are hidden for the length of the move, so only one
+     object is ever on screen and nothing is left hanging in place. */
+  #morph {
+    position: fixed;
+    left: 0; top: 0;
+    display: grid;
+    place-items: center;
+    color: rgba(250, 250, 250, 0.88);
+    overflow: hidden;
+    width: 0; height: 0;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 85;
+    border: 1px solid rgba(250, 250, 250, 0.16);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    will-change: left, top, width, height, border-radius, opacity;
+  }
+  #morph > svg { width: 20px; height: 20px; opacity: 0; }
+  .morph-copy {
+    position: fixed;
+    margin: 0;
+    pointer-events: none;
+    z-index: 85;
+    opacity: 1;
+    will-change: transform, opacity;
+  }
+  body.morphing .hud { transition: none; }
+  @media (max-width: 620px) {
+    #reveal { width: 52px; height: 52px; right: 12px; }
+  }
+  #hint {
+    left: 20px; bottom: 18px;
+    /* the instructions must never eat a press meant for a pad */
+    pointer-events: none;
+    font-size: 12.5px; font-weight: 450; line-height: 1.65;
+    color: rgba(250, 250, 250, 0.62); letter-spacing: 0;
+    transition: opacity 0.8s ease;
+  }
+  #hint b { color: #fafafa; font-weight: 550; }
+  #hint .row { white-space: nowrap; }
+  @media (max-width: 620px) {
+    .hud { font-size: 10px; line-height: 1.7; }
+    #hint .row.dim { display: none; }
+    button.px { padding: 2px 6px; }
+  }
+  button.px {
+    font: inherit;
+    color: #e9e3d2;
+    background: rgba(12, 34, 39, 0.55);
+    border: 1px solid rgba(233, 227, 210, 0.28);
+    padding: 3px 8px;
+    cursor: pointer;
+    letter-spacing: 0.04em;
+  }
+  button.px:hover { background: rgba(20, 52, 58, 0.75); border-color: rgba(233, 227, 210, 0.5); }
+  button.px.on { background: #e9e3d2; color: #14333a; border-color: #e9e3d2; }
+  #row-px button { padding: 3px 7px; }
+  #err {
+    position: fixed; left: 10px; top: 10px; right: 10px;
+    color: #ffd7c2; background: rgba(70, 16, 10, 0.92);
+    font-size: 11px; padding: 6px 8px; display: none; white-space: pre-wrap;
+    z-index: 9;
+  }
+
+/* ---- shadcn surface: near-black card, 1px hairline, 10px card radius ---- */
+:root {
+  --bg: #252525; --card: #343434; --fg: #fafafa; --muted: #b4b4b4;
+  --border: rgba(255, 255, 255, .10); --accent: #444444; --radius: 10px;
+}
+.pond-ui { position: fixed; inset: 0; pointer-events: none; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.pond-ui > * { pointer-events: auto; }
+.brand { position: fixed; left: 20px; top: 16px; color: var(--fg); }
+.brand-name { font-size: 12.5px; font-weight: 660; letter-spacing: 1.75px; text-transform: lowercase; }
+.brand-sub { font-size: 13px; font-weight: 500; color: var(--muted); margin-top: 3px; }
+.top-actions {
+  position: fixed; right: 18px; top: 18px; display: flex; align-items: center; gap: 2.5px;
+  padding: 3.5px; background: rgba(24, 24, 27, .92); border: 1px solid var(--border);
+  border-radius: 13.6px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, .24), inset 0 1px 0 rgba(255, 255, 255, .04);
+}
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px;
+  border: 1px solid transparent; border-radius: 18px; background: transparent;
+  color: var(--fg); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer;
+  transition: background .12s ease;
+}
+.btn:hover { background: rgba(255, 255, 255, .06); }
+.btn:active { background: rgba(255, 255, 255, .1); }
+.btn.on { background: var(--accent); }
+.btn kbd {
+  font: inherit; font-size: 11px; color: var(--muted); background: rgba(255, 255, 255, .06);
+  border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; line-height: 15px;
+}
+.sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+.sheet {
+  position: fixed; right: 18px; top: 62px; width: 272px; padding: 6px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .45); color: var(--fg);
+}
+.sheet[hidden] { display: none; }
+.sheet h4 {
+  margin: 8px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.row { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: 7px; }
+.row:hover { background: rgba(255, 255, 255, .05); }
+.row .label { flex: 1; font-size: 13px; font-weight: 450; }
+.row b { min-width: 38px; text-align: right; font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.step {
+  width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 255, 255, .04);
+  color: var(--fg); font: inherit; font-size: 12px; cursor: pointer;
+}
+.step:hover { background: rgba(255, 255, 255, .1); }
+.sheet .divider { height: 1px; background: var(--border); margin: 5px 6px; }
+
+  /* ---- sliders ---- */
+  .slider {
+    -webkit-appearance: none; appearance: none;
+    flex: 1; height: 4px; min-width: 60px; margin: 0 4px;
+    border-radius: 1px; background: rgba(255, 255, 255, .16);
+    outline: none; cursor: pointer;
+  }
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 11px; height: 13px;
+    border-radius: 2px; background: #fafafa;
+    border: 1px solid rgba(0, 0, 0, .45);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  }
+  .slider::-moz-range-thumb {
+    width: 11px; height: 13px; border-radius: 2px;
+    background: #fafafa; border: 1px solid rgba(0, 0, 0, .45);
+  }
+  .slider:focus-visible { box-shadow: 0 0 0 2px rgba(250, 250, 250, .25); }
+  button, .btn, .step, .slider { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+
+  /* ---- phones and tablets: the bar spans the width, keycaps go (no keyboard),
+         tap targets grow, and both sheets dock to the bottom ---- */
+  @media (max-width: 900px), (pointer: coarse) {
+    .top-actions {
+      left: max(10px, env(safe-area-inset-left));
+      right: max(10px, env(safe-area-inset-right));
+      top: max(10px, env(safe-area-inset-top));
+      justify-content: flex-start;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .top-actions::-webkit-scrollbar { display: none; }
+    .btn { height: 36px; padding: 0 13px; font-size: 14px; white-space: nowrap; }
+    .btn kbd { display: none; }
+    .brand { left: max(14px, env(safe-area-inset-left)); top: calc(max(10px, env(safe-area-inset-top)) + 50px); }
+    .brand-sub { font-size: 12px; }
+    .sheet, .sheet.wide {
+      left: max(10px, env(safe-area-inset-left));
+      right: max(10px, env(safe-area-inset-right));
+      top: auto;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      width: auto;
+      max-height: 58vh;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .row { height: 40px; }
+    .row .label, .row b { font-size: 14px; }
+    .step { width: 30px; height: 30px; font-size: 14px; }
+    .slider { height: 6px; }
+    .slider::-webkit-slider-thumb { width: 20px; height: 22px; }
+    .slider::-moz-range-thumb { width: 20px; height: 22px; }
+    #hint {
+      left: max(14px, env(safe-area-inset-left));
+      right: max(14px, env(safe-area-inset-right));
+      bottom: calc(max(10px, env(safe-area-inset-bottom)) + 8px);
+      font-size: 12px; line-height: 1.5;
+    }
+  }
+  /* narrow phones: six buttons do not fit one row, so lay them out as a grid
+     instead of letting the bar scroll sideways with half of them off screen */
+  @media (max-width: 560px) {
+    .top-actions {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 5px;
+      overflow: visible;
+    }
+    .btn { height: 38px; padding: 0 8px; justify-content: center; font-size: 13px; }
+    /* the divider is a grid item too, and it was eating a cell */
+    .sep { display: none; }
+    .brand { display: none; }
+    .sheet, .sheet.wide { max-height: 64vh; }
+  }
+  @media (max-height: 520px) and (pointer: coarse) {
+    .brand { display: none; }
+    .btn { height: 30px; font-size: 13px; padding: 0 10px; }
+    .sheet, .sheet.wide { max-height: 74vh; }
+  }
+
+  /* github pill: mark, gold star, count */
+  .gh { gap: 7px; padding: 0 11px 0 9px; }
+  .gh-mark { display: block; width: 16px; height: 16px; flex: 0 0 16px; opacity: .92; }
+  .gh:hover .gh-mark { opacity: 1; }
+  .gh-stars { display: inline-flex; align-items: center; gap: 4px; }
+  .gh-star { display: block; width: 16px; height: 16px; flex: 0 0 16px; color: #e8c463; }
+  .gh-label {
+    font-weight: 550; font-size: 12.5px; line-height: 1;
+    color: var(--fg);
+  }
+  /* the fps menu: a small card of choices, each with one line of context */
+  .menu {
+    position: fixed; z-index: 60; width: 248px; padding: 4px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 9px;
+    box-shadow: 0 16px 44px rgba(0, 0, 0, .5);
+  }
+  .menu[hidden] { display: none; }
+  .menu-item {
+    display: block; width: 100%; text-align: left; padding: 7px 9px;
+    border: 0; border-radius: 6px; background: none; color: var(--fg);
+    font: inherit; cursor: pointer;
+  }
+  .menu-item:hover { background: rgba(255, 255, 255, .07); }
+  .menu-item b { display: block; font-size: 13px; font-weight: 550; }
+  .menu-item span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+  .menu-item.on { background: rgba(255, 255, 255, .09); }
+  .menu-item.on b { color: var(--fg); }
+  .menu-item.on b::after { content: "  ✓"; color: var(--muted); font-weight: 400; }
+  /* colour swatches: a square chip of the colour, with the native picker on top */
+  .swatch {
+    -webkit-appearance: none; appearance: none;
+    width: 34px; height: 24px; padding: 0; border: 1px solid var(--border);
+    border-radius: 6px; background: none; cursor: pointer;
+  }
+  .swatch::-webkit-color-swatch-wrapper { padding: 2px; }
+  .swatch::-webkit-color-swatch { border: none; border-radius: 4px; }
+  .swatch::-moz-color-swatch { border: none; border-radius: 4px; }
+  /* flat slider: no shadows, no rings, no glow. A thick track, a white range
+     with real breathing room inside it, and a thin thumb on the range edge. */
+  .slideblock { padding: 12px 4px 18px; }
+  .slider-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    margin: 0 4px 12px;
+  }
+  .slider-label { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; color: var(--fg); }
+  .slider-value {
+    font-size: 19px; font-weight: 500; color: var(--fg);
+    font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+  }
+  .slider-value small { font-size: 15px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+
+  .sl { position: relative; height: 48px; margin: 0 2px; --fill: 50%; }
+  .sl-track {
+    position: absolute; inset: 0; border-radius: 14px;
+    background: #232326; border: 1px solid var(--border);
+  }
+  .sl-range {
+    position: absolute; top: 3px; bottom: 3px; left: 3px;
+    width: calc(var(--fill) - 6px);
+    min-width: 10px;
+    border-radius: 11px;
+    background: var(--fg);
+    transition: width .06s linear;
+  }
+  .sl-thumb {
+    position: absolute; top: 7px; height: 34px; width: 4px;
+    left: var(--fill); transform: translateX(-2px);
+    border-radius: 2px; background: #232326;
+    transition: left .06s linear, width .1s ease;
+    pointer-events: none;
+  }
+  .sl.filled .sl-thumb { background: #ffffff; }
+  .sl:hover .sl-range { background: #ffffff; }
+  .sl:active .sl-thumb { width: 5px; transform: translateX(-2.5px); }
+  .sl-input {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    margin: 0; opacity: 0; cursor: ew-resize;
+    -webkit-appearance: none; appearance: none;
+  }
+  .sl-input:focus-visible ~ .sl-track { outline: 2px solid rgba(250, 250, 250, .55); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<canvas id="pond"></canvas>
+
+<div id="hint" class="hud">
+  <div class="row"><b>click</b> the water and the koi come over</div>
+  <div class="row dim"><b>drag</b> a lily pad, or drag across the water to push it around</div>
+  <div class="row dim"><b>shift-click</b> drops food &nbsp;·&nbsp; <b>space</b> scatter &nbsp;·&nbsp; <b>[ ]</b> koi &nbsp;·&nbsp; <b>h</b> hide</div>
+</div>
+
+
+<div class="pond-ui">
+  <div class="brand hud">
+    <div class="brand-name">pond</div>
+    <div class="brand-sub">pixel koi pond</div>
+  </div>
+
+  <div class="top-actions hud">
+    <button class="btn gh" id="p-gh" title="Star koi-no-yume on GitHub">
+      <svg class="gh-mark" viewBox="0 0 16 16" aria-label="GitHub"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      <span class="gh-stars">
+        <svg class="gh-star" viewBox="0 0 16 16" aria-label="stars"><path fill="currentColor" d="M8.00 2.03 L9.62 6.41 L14.28 6.59 L10.62 9.48 L11.88 13.97 L8.00 11.38 L4.12 13.97 L5.38 9.48 L1.72 6.59 L6.38 6.41 Z"/></svg>
+        <span class="gh-label">star</span>
+      </span>
+    </button>
+    <div class="sep"></div>
+    <button class="btn" id="p-settings">Settings</button>
+    <button class="btn" id="p-advanced">Advanced</button>
+    <div class="sep"></div>
+    <button class="btn" id="p-grab">grab: on</button>
+    <button class="btn" id="p-sound">Sound</button>
+    <button class="btn" id="p-mood" title="Mood">Sunny</button>
+    <button class="btn" id="p-fps" title="Frame rate">60</button>
+    <button class="btn" id="p-full" title="Full screen">Full screen</button>
+    <button class="btn" data-key="h">Hide UI <kbd>H</kbd></button>
+    <button class="btn" data-key=" ">Scatter <kbd>Space</kbd></button>
+  </div>
+
+  <div class="menu" id="mood-menu" hidden>
+    <button class="menu-item" data-mood-pick="sunny"><b>Sunny</b><span>Clear light, warm sun</span></button>
+    <button class="menu-item" data-mood-pick="clear"><b>Clear</b><span>Deep blue water, no cloud shade</span></button>
+    <button class="menu-item" data-mood-pick="mist"><b>Mist</b><span>Thick air, thinning down the frame</span></button>
+    <button class="menu-item" data-mood-pick="sunset"><b>Sunset</b><span>Low warm sun and glints on the water</span></button>
+    <button class="menu-item" data-mood-pick="moonlit"><b>Moonlight</b><span>Cool blue night</span></button>
+    <button class="menu-item" data-mood-pick="rain"><b>Rain</b><span>Small rings all over the surface</span></button>
+  </div>
+  <div class="menu" id="fps-menu" hidden>
+    <button class="menu-item" data-cap="0"><b>Native</b><span>Match the display refresh rate</span></button>
+    <button class="menu-item" data-cap="60"><b>60 fps</b><span>Smooth</span></button>
+    <button class="menu-item" data-cap="30"><b>30 fps</b><span>Balanced, best for an ambient screensaver</span></button>
+    <button class="menu-item" data-cap="20"><b>20 fps</b><span>Battery saver</span></button>
+  </div>
+  <div class="sheet wide hud" id="advanced" hidden>
+    <h4>koi</h4>
+    <div class="slideblock">
+      <div class="slider-head"><span class="slider-label">Koi</span><span class="slider-value"><b id="a-count">24</b></span></div>
+      <div class="sl">
+        <div class="sl-track"></div>
+        <div class="sl-range"></div>
+        <input id="s-count" class="sl-input" type="range" min="1" max="48" step="1" value="24" data-adv="count" aria-label="Koi count">
+        <div class="sl-thumb"></div>
+      </div>
+    </div>
+    <div class="row"><span class="label">Small fish</span><button class="step abtn" data-adv="small" data-step="-1">&minus;</button><b id="a-small">8</b><button class="step abtn" data-adv="small" data-step="1">+</button></div>
+    <div class="divider"></div>
+    <h4>varieties</h4>
+    <div class="row"><span class="label">Kohaku</span><button class="step abtn" data-adv="v:kohaku" data-step="-1">&minus;</button><b id="a-kohaku">4</b><button class="step abtn" data-adv="v:kohaku" data-step="1">+</button></div>
+    <div class="row"><span class="label">Sanke</span><button class="step abtn" data-adv="v:sanke" data-step="-1">&minus;</button><b id="a-sanke">4</b><button class="step abtn" data-adv="v:sanke" data-step="1">+</button></div>
+    <div class="row"><span class="label">Showa</span><button class="step abtn" data-adv="v:showa" data-step="-1">&minus;</button><b id="a-showa">4</b><button class="step abtn" data-adv="v:showa" data-step="1">+</button></div>
+    <div class="row"><span class="label">Ogon</span><button class="step abtn" data-adv="v:ogon" data-step="-1">&minus;</button><b id="a-ogon">4</b><button class="step abtn" data-adv="v:ogon" data-step="1">+</button></div>
+    <div class="row"><span class="label">Tancho</span><button class="step abtn" data-adv="v:tancho" data-step="-1">&minus;</button><b id="a-tancho">4</b><button class="step abtn" data-adv="v:tancho" data-step="1">+</button></div>
+    <div class="row"><span class="label">Shiro</span><button class="step abtn" data-adv="v:shiro" data-step="-1">&minus;</button><b id="a-shiro">4</b><button class="step abtn" data-adv="v:shiro" data-step="1">+</button></div>
+    <div class="divider"></div>
+    <h4>mood</h4>
+    <div class="chips" id="mood-chips">
+      <button class="chip" data-mood="sunny">Sunny</button>
+      <button class="chip" data-mood="clear">Clear</button>
+      <button class="chip" data-mood="mist">Mist</button>
+      <button class="chip" data-mood="sunset">Sunset</button>
+      <button class="chip" data-mood="moonlit">Moonlight</button>
+      <button class="chip" data-mood="rain">Rain</button>
+    </div>
+    <div class="row"><span class="label">Top colour</span><input id="a-top" class="swatch" type="color" value="#ffffff"></div>
+    <div class="row"><span class="label">Bottom colour</span><input id="a-bot" class="swatch" type="color" value="#ffffff"></div>
+    <div class="slideblock">
+      <div class="slider-head"><span class="slider-label">Gradient</span><span class="slider-value"><b id="a-amtval">0.00</b></span></div>
+      <div class="sl">
+        <div class="sl-track"></div>
+        <div class="sl-range"></div>
+        <input id="a-amt" class="sl-input" type="range" min="0" max="1" step="0.02" value="0" data-adv="skyamt" aria-label="Gradient strength">
+        <div class="sl-thumb"></div>
+      </div>
+    </div>
+    <div class="divider"></div>
+    <h4>planting</h4>
+    <div class="row"><span class="label">Greenery</span><button class="step abtn" data-adv="greenery" data-step="-0.25">&minus;</button><b id="a-green">1.00</b><button class="step abtn" data-adv="greenery" data-step="0.25">+</button></div>
+    <div class="row"><span class="label">Duckweed</span><button class="step abtn" data-adv="duckweed" data-step="-0.25">&minus;</button><b id="a-duck">1.00</b><button class="step abtn" data-adv="duckweed" data-step="0.25">+</button></div>
+    <div class="row"><span class="label">Flowers</span><button class="step abtn" data-adv="flowers" data-step="-0.1">&minus;</button><b id="a-flowers">50%</b><button class="step abtn" data-adv="flowers" data-step="0.1">+</button></div>
+  </div>
+
+  <div class="sheet hud" id="panel" hidden>
+    <h4>pond</h4>
+    <div class="row"><span class="label">Koi</span><button class="step sbtn" data-key="[">&minus;</button><b id="p-koi">34</b><button class="step sbtn" data-key="]">+</button></div>
+    <div class="row"><span class="label">Greenery</span><button class="step sbtn" data-greenery="-"">&minus;</button><b id="p-green">1</b><button class="step sbtn" data-greenery="+">+</button></div>
+    <div class="divider"></div>
+    <h4>light</h4>
+    <div class="row"><span class="label">Bloom</span><button class="step sbtn" data-bloom="-0.1">&minus;</button><b id="p-bloom">1.10</b><button class="step sbtn" data-bloom="0.1">+</button></div>
+    <div class="row"><span class="label">Glow</span><button class="step sbtn" data-glow="-0.1">&minus;</button><b id="p-glow">0.60</b><button class="step sbtn" data-glow="0.1">+</button></div>
+    <div class="row"><span class="label">Threshold</span><button class="step sbtn" data-thresh="-0.08">&minus;</button><b id="p-thresh">0.66</b><button class="step sbtn" data-thresh="0.08">+</button></div>
+    <div class="row"><span class="label">Radius</span><button class="step sbtn" data-spread="-0.3">&minus;</button><b id="p-spread">1.7</b><button class="step sbtn" data-spread="0.3">+</button></div>
+    <div class="row"><span class="label">Light</span><button class="step sbtn" id="p-light" style="width:auto;padding:0 8px">bloom: on</button></div>
+  </div>
+</div>
+
+<div id="morph" aria-hidden="true">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" aria-hidden="true">
+    <path d="M4 7h16M4 12h16M4 17h16"/>
+  </svg>
+</div>
+
+<button id="reveal" type="button" aria-label="Show the controls" title="Show the controls">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+       stroke-linecap="round" aria-hidden="true">
+    <path d="M4 7h16M4 12h16M4 17h16"/>
+  </svg>
+</button>
+
+<div id="err"></div>
+
+<script>
+  // error trap that survives reloads; the page's own status surface
+  window.__errs = [];
+  function __showErr(msg) {
+    window.__errs.push(String(msg));
+    var el = document.getElementById("err");
+    if (el) { el.style.display = "block"; el.textContent = window.__errs.slice(0, 4).join("\n"); }
+  }
+  // Only this page's own scripts. Browser extensions inject code on every site
+  // and throw constantly (wallets are the loudest), and a cross origin script
+  // reports the useless string "Script error." with no file. Neither is this
+  // pond's problem, and both used to paint the red banner over the water.
+  // Only this page's own scripts, and only files of ours. Checking the origin is
+  // not enough: an extension injects its code into the document and its errors
+  // arrive with the page's own URL, so a wallet's failure wore our address. The
+  // pond's code is all under src/, which is the line to draw.
+  function __mine(file) {
+    if (!file) return false;
+    try {
+      var u = new URL(file, location.href);
+      return u.origin === location.origin && u.pathname.indexOf("/src/") !== -1;
+    } catch (e) { return false; }
+  }
+  window.addEventListener("error", function (e) {
+    if (e.message === "Script error.") return;
+    if (!__mine(e.filename)) return;
+    __showErr((e.message || "error") + " @ " + e.filename.split("/").pop() + ":" + e.lineno);
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    var reason = e.reason;
+    var stack = (reason && reason.stack) || "";
+    // a rejection with no stack pointing at this page came from somewhere else
+    if (stack.indexOf(location.origin) === -1) return;
+    __showErr("promise: " + (reason && reason.message ? reason.message : reason));
+  });
+</script>
+<script>
+  // Vercel Web Analytics. Loaded only on the deployed host so a local file or a
+  // local server does not ask for a script that is not there.
+  if (/\.vercel\.app$/.test(location.hostname)) {
+    var va = document.createElement("script");
+    va.defer = true;
+    va.src = "/_vercel/insights/script.js";
+    document.head.appendChild(va);
+  }
+</script>
+<script src="vendor/jquery-3.7.1.min.js"></script>
+<script src="src/util.js"></script>
+<script src="src/config.js"></script>
+<script src="src/textures.js"></script>
+<script src="src/pond.js"></script>
+<script src="src/water.js"></script>
+<script src="src/world.js"></script>
+<script src="src/fish.js"></script>
+<script src="src/butterflies.js"></script>
+<script src="src/dragonflies.js"></script>
+<script src="src/striders.js"></script>
+<script src="src/flow.js"></script>
+<script src="src/moods.js"></script>
+<script src="src/gfx.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>

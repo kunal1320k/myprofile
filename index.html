@@ -6,14 +6,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
   <title>kunal1320k</title>
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://open.spotify.com https://*.spotify.com https://embed-cdn.spotifycdn.com 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://kunal-profile-services.kunalrana1320k.workers.dev https://*.spotify.com https://api.listenbrainz.org https://api.lanyard.rest wss://api.lanyard.rest https://lrclib.net https://itunes.apple.com; frame-src https://*.spotify.com; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    content="default-src 'self'; script-src 'self' https://open.spotify.com https://*.spotify.com https://embed-cdn.spotifycdn.com 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://kunal-profile-services.kunalrana1320k.workers.dev https://*.spotify.com https://api.listenbrainz.org https://api.lanyard.rest wss://api.lanyard.rest https://lrclib.net https://itunes.apple.com; frame-src 'self' https://*.spotify.com; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="index.css?v=20261205_v5">
+  <link rel="stylesheet" href="index.css?v=20261231_v1">
 </head>
 
 <body class="raw">
@@ -34,6 +34,11 @@
         <li><a href="https://open.spotify.com/user/kunal1320k" target="_blank" rel="noopener">spotify — / kunal1320k</a>
         </li>
       </ul>
+      <!-- Pixel koi pond, vendored from sloemo01/koi-no-yume (MIT) -->
+      <div class="raw-pond-panel" id="raw-pond-panel">
+        <iframe id="raw-koi-frame" src="koi/embed.html?embed=1&t=4&v=20261231_v1"
+          title="Interactive pixel-art koi pond" loading="eager"></iframe>
+      </div>
       <div id="raw-lyrics-panel" class="raw-lyrics-panel" aria-label="Live song lyrics">
         <div id="raw-lyrics-scroll" class="raw-lyrics-scroll"></div>
       </div>
@@ -252,7 +257,7 @@
 
   <!-- Spotify IFrame API for bidirectional playback sync and control -->
   <script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
-  <script src="index.js?v=20261227_v1"></script>
+  <script src="index.js?v=20261231_v1"></script>
 </body>
 
 </html>

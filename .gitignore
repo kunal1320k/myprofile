@@ -6,6 +6,7 @@ node_modules/
 
 # Local tooling state
 .wrangler/
+.playwright-mcp/
 
 # Local secret files (never commit)
 .dev.vars
