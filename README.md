@@ -13,10 +13,13 @@ The raw view embeds a pixel-art koi pond beside the links. `koi/` is a vendored 
 [sloemo01/koi-no-yume](https://github.com/sloemo01/koi-no-yume) (MIT, see `koi/LICENSE`).
 `koi/embed.html?embed=1` is a minimal HUD-less shell used by the iframe, and
 `koi/embed-config.js` picks a compact profile for the narrow phone panel and a wider
-profile for desktop, and sets the embed's mood to the midnight night-water theme. In
-embed mode the rowboat and cloud-shadow field are disabled so the small pond stays
-readable, and touch gestures allow vertical page scrolling over the pond. On desktop
-(width ≥ 960px) links, pond, and live lyrics sit in one top-aligned row.
+profile for desktop, and sets the embed's default mood to the midnight night-water
+theme. A small theme picker in the pond's corner (`koi/embed-ui.js`) lets visitors
+switch between Sunny, Deep clear, Mist, Sunset, Moonlight, Midnight, and Rain, and
+remembers the choice locally. In embed mode the rowboat and cloud-shadow field are
+disabled so the small pond stays readable, and touch gestures allow vertical page
+scrolling over the pond. On desktop (width ≥ 960px) links, pond, and live lyrics sit
+in one row, with the links centred in the space beside the pond.
 The site CSP allows the same-origin frame via `frame-src 'self'`.
 
 ---

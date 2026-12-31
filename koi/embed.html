@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Koi no yume â€” a pixel koi pond</title>
+<title>Koi no yume — a pixel koi pond</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231d4a52'/%3E%3Ccircle cx='11' cy='8' r='4' fill='%23e8e2d4'/%3E%3Ccircle cx='11' cy='7' r='1.6' fill='%23c9401f'/%3E%3C/svg%3E" />
 <style>
   :root { color-scheme: dark; }
@@ -34,10 +34,41 @@
     padding: 6px 8px; display: none; white-space: pre-wrap;
     z-index: 9; border-radius: 4px;
   }
+  .theme-bar {
+    position: fixed; right: 8px; bottom: 8px; z-index: 4;
+    display: flex; align-items: center; gap: 5px;
+    padding: 2px 5px; border-radius: 5px;
+    background: rgba(8, 13, 30, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: rgba(232, 238, 255, 0.78);
+    font: 9px/1.2 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    letter-spacing: 0.08em; text-transform: uppercase;
+    backdrop-filter: blur(3px);
+    opacity: 0.82; transition: opacity 0.15s ease;
+  }
+  .theme-bar:hover, .theme-bar:focus-within { opacity: 1; }
+  .theme-bar select {
+    appearance: auto;
+    background: transparent; color: #e8eeff;
+    border: 0; outline: 0;
+    font: 10.5px/1.3 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    letter-spacing: 0; text-transform: none;
+    padding: 2px 0; max-width: 92px; cursor: pointer;
+  }
+  .theme-bar select option { background: #101832; color: #e8eeff; }
+  @media (max-width: 150px) {
+    .theme-bar { right: 5px; bottom: 5px; padding: 1px 3px; }
+    .theme-bar .theme-label { display: none; }
+    .theme-bar select { font-size: 10px; max-width: 86px; }
+  }
 </style>
 </head>
 <body>
 <canvas id="pond" aria-label="Pixel-art koi pond. Tap or click the water and the koi come over."></canvas>
+<label class="theme-bar" for="koi-theme">
+  <span class="theme-label">theme</span>
+  <select id="koi-theme" aria-label="Change koi pond theme"></select>
+</label>
 <div id="err"></div>
 
 <script>
@@ -67,21 +98,22 @@
     __showErr("promise: " + (reason && reason.message ? reason.message : reason));
   });
 </script>
-<script src="vendor/jquery-3.7.1.min.js?v=20261231_v2"></script>
-<script src="src/util.js?v=20261231_v2"></script>
-<script src="src/config.js?v=20261231_v2"></script>
-<script src="embed-config.js?v=20261231_v2"></script>
-<script src="src/textures.js?v=20261231_v2"></script>
-<script src="src/pond.js?v=20261231_v2"></script>
-<script src="src/water.js?v=20261231_v2"></script>
-<script src="src/world.js?v=20261231_v2"></script>
-<script src="src/fish.js?v=20261231_v2"></script>
-<script src="src/butterflies.js?v=20261231_v2"></script>
-<script src="src/dragonflies.js?v=20261231_v2"></script>
-<script src="src/striders.js?v=20261231_v2"></script>
-<script src="src/flow.js?v=20261231_v2"></script>
-<script src="src/moods.js?v=20261231_v2"></script>
-<script src="src/gfx.js?v=20261231_v2"></script>
-<script src="src/main.js?v=20261231_v2"></script>
+<script src="vendor/jquery-3.7.1.min.js?v=20261231_v3"></script>
+<script src="src/util.js?v=20261231_v3"></script>
+<script src="src/config.js?v=20261231_v3"></script>
+<script src="embed-config.js?v=20261231_v3"></script>
+<script src="src/textures.js?v=20261231_v3"></script>
+<script src="src/pond.js?v=20261231_v3"></script>
+<script src="src/water.js?v=20261231_v3"></script>
+<script src="src/world.js?v=20261231_v3"></script>
+<script src="src/fish.js?v=20261231_v3"></script>
+<script src="src/butterflies.js?v=20261231_v3"></script>
+<script src="src/dragonflies.js?v=20261231_v3"></script>
+<script src="src/striders.js?v=20261231_v3"></script>
+<script src="src/flow.js?v=20261231_v3"></script>
+<script src="src/moods.js?v=20261231_v3"></script>
+<script src="src/gfx.js?v=20261231_v3"></script>
+<script src="src/main.js?v=20261231_v3"></script>
+<script src="embed-ui.js?v=20261231_v3"></script>
 </body>
 </html>
