@@ -386,13 +386,14 @@
       this.gustWeights = new Float32Array([0.42, 0.28, 0.18, 0.12]);
 
       // Continuous phase-integrated advection + critically-damped 2nd-order slider filter (C1!)
-      this.targetSlider = 0.8;
-      this.slider = 0.8;
+      this.targetSlider = 1.2;
+      this.slider = 1.2;
       this.sliderVel = 0;
       this.advectX = 0;
       this.gustTime = 0;
       this.uStar = 0;
       this.gustEnv = 1.0;
+      this.windDir = 1.0; // smoothly shifts left<->right at low/moderate speeds
       this.turbulenceIntensity = 0.25;
       this.enabled = true;
 
@@ -404,6 +405,12 @@
       this.pointerVY = 0;
       this.pointerSigma = 0.13;  // Gaussian wake radius (m)
       this.pointerBrushR = 0.06; // Soft physical brush collider radius (m)
+
+      // Mobile shake sensor state (D'Alembert inertial accel + coherent gust burst)
+      this.shakeAX = 0; // m/s²
+      this.shakeAY = 0; // m/s²
+      this.shakeVX = 0; // m/s
+      this.shakeVY = 0; // m/s
 
       this._scratch = { u: 0, v: 0 };
       this._syncDerived();
@@ -424,6 +431,13 @@
         gSum += Math.sin(this.gustFreqs[i] * gt + this.gustPhases[i]) * this.gustWeights[i];
       }
       this.gustEnv = clamp(1.0 + 0.55 * gSum, 0.6, 1.6);
+
+      // Slow bidirectional wind-direction shift (~26s lull & reverse cycle) for calm/breeze/fresh wind,
+      // blending smoothly to a steady prevailing direction in high gales & storms (slider >= 2.5)
+      const dirWave = Math.sin(TAU * 0.038 * gt + 0.5) + 0.35 * Math.sin(TAU * 0.019 * gt + 2.1);
+      const dirShape = Math.tanh(dirWave * 1.45);
+      const shiftBlend = 1 - smooth(1.6, 2.5, s);
+      this.windDir = lerp(1.0, dirShape, shiftBlend);
     }
 
     setTargetSlider(val) {
@@ -451,8 +465,8 @@
       this.slider = clamp(this.slider + this.sliderVel * h, 0, 3);
       this._syncDerived();
 
-      // Continuous phase-integrated advection (smooth, zero aliasing, zero slider teleport)
-      const uAdv = (this.uStar / KAPPA) * Math.log((0.5 + Z0) / Z0) * 0.22;
+      // Continuous phase-integrated advection (smooth, zero aliasing, reverses with windDir!)
+      const uAdv = (this.uStar / KAPPA) * Math.log((0.5 + Z0) / Z0) * 0.22 * this.windDir;
       this.advectX += uAdv * h;
       this.gustTime += h;
 
@@ -464,6 +478,24 @@
         if (Math.abs(this.pointerVX) < 1e-3 && Math.abs(this.pointerVY) < 1e-3) {
           this.pointerVX = 0;
           this.pointerVY = 0;
+        }
+      }
+
+      // Smoothly decay mobile shake acceleration & coherent wind burst
+      if (this.shakeAX !== 0 || this.shakeAY !== 0 || this.shakeVX !== 0 || this.shakeVY !== 0) {
+        const aDecay = Math.exp(-h * 8.0);
+        const vDecay = Math.exp(-h * 3.8);
+        this.shakeAX *= aDecay;
+        this.shakeAY *= aDecay;
+        this.shakeVX *= vDecay;
+        this.shakeVY *= vDecay;
+        if (Math.abs(this.shakeAX) < 1e-2 && Math.abs(this.shakeAY) < 1e-2) {
+          this.shakeAX = 0;
+          this.shakeAY = 0;
+        }
+        if (Math.abs(this.shakeVX) < 1e-2 && Math.abs(this.shakeVY) < 1e-2) {
+          this.shakeVX = 0;
+          this.shakeVY = 0;
         }
       }
 
@@ -575,7 +607,7 @@
 
         const I = this.turbulenceIntensity;
         const vertWall = smooth(0.0, 0.14, zMeters);
-        uOut = uMean * (this.gustEnv + I * uTurb);
+        uOut = uMean * (this.windDir * this.gustEnv + I * uTurb);
         vOut = uMean * I * vTurb * vertWall;
       }
 
@@ -603,6 +635,13 @@
           uOut += this.pointerVX * w;
           vOut += this.pointerVY * w;
         }
+      }
+
+      // Mobile shake sensor coherent gust (whips leaves, grass, and pollen motes together!)
+      if (this.shakeVX !== 0 || this.shakeVY !== 0) {
+        const hGain = 0.45 + 0.55 * clamp(zMeters / 0.45, 0, 1);
+        uOut += this.shakeVX * hGain;
+        vOut += this.shakeVY * hGain * smooth(0.0, 0.14, zMeters);
       }
 
       outVec2.u = uOut;
@@ -868,15 +907,18 @@
         const stemGravScale = gGrowth;
         const headGravScale = this.attachedHead ? this._bloomScale : 0;
         const stemTipMass = Math.max(0, this.mass[STEM_N - 1] - this.tipMass);
+        const sAX = windField && windField.shakeAX ? -windField.shakeAX * 0.85 : 0;
+        const sAY = windField && windField.shakeAY ? -windField.shakeAY * 0.45 : 0;
         for (let i = 0; i < STEM_N; i++) {
-          fx[i] = 0;
-          if (this.gravityEnabled && i >= 2) {
-            // Sprouting stems carry only opened bloom weight (prevents sprout crush!)
+          if (i >= 2) {
+            // Sprouting stems carry only opened bloom weight + D'Alembert shake inertia!
             const effMass = i === STEM_N - 1
               ? (stemTipMass * stemGravScale + this.tipMass * headGravScale)
               : (this.mass[i] * stemGravScale);
-            fy[i] = -effMass * G_ACCEL;
+            fx[i] = sAX !== 0 ? effMass * sAX : 0;
+            fy[i] = (this.gravityEnabled ? -effMass * G_ACCEL : 0) + (sAY !== 0 ? effMass * sAY : 0);
           } else {
+            fx[i] = 0;
             fy[i] = 0;
           }
         }
@@ -1866,6 +1908,403 @@
     }
   }
 
+  // ── 7b. WindVisuals (Zero-GC Advected ASCII Ribbons, Eddies & Motes) ──────
+  const WIND_MAX_RIBBONS = 36;
+  const WIND_MAX_TRAIL = 20;
+  const WIND_MAX_EDDIES = 8;
+  const WIND_HYSTERESIS_RAD = 6 * PI / 180; // ±6° deadband for ribbon angle glyphs
+  const WIND_MODES = ['auto', 'minimal', 'streaks', 'off'];
+  const EDDY_GENTLE = ['(', '~', ')', ','];
+  const EDDY_STORM = ['c', 'o', 'e', '@'];
+
+  // Angle code: 0=horiz, 1=up(/), 2=down(\), 3=curlUp((), 4=curlDown())
+  function pickRibbonAngleCode(angleRad, prevCode) {
+    const absA = Math.abs(angleRad);
+    const tSlant = 15 * PI / 180;
+    const tCurl = 50 * PI / 180;
+    if (prevCode === 0 && absA < tSlant + WIND_HYSTERESIS_RAD) return 0;
+    if (prevCode === 1 && angleRad > tSlant - WIND_HYSTERESIS_RAD && angleRad < tCurl + WIND_HYSTERESIS_RAD) return 1;
+    if (prevCode === 2 && angleRad < -tSlant + WIND_HYSTERESIS_RAD && angleRad > -tCurl - WIND_HYSTERESIS_RAD) return 2;
+    if (prevCode === 3 && angleRad > tCurl - WIND_HYSTERESIS_RAD) return 3;
+    if (prevCode === 4 && angleRad < -tCurl + WIND_HYSTERESIS_RAD) return 4;
+    if (absA >= tCurl) return angleRad >= 0 ? 3 : 4;
+    if (absA >= tSlant) return angleRad >= 0 ? 1 : 2;
+    return 0;
+  }
+
+  class WindVisuals {
+    constructor(seed = 7717) {
+      this._rng = mulberry32(seed);
+      this.mode = 'auto'; // 'auto' | 'minimal' | 'streaks' | 'off'
+      this.maxRibbons = 22;
+      this.maxEddies = 6;
+      this.widthM = 2.0;
+      this.heightM = CANVAS_HEIGHT_M;
+
+      // Flat typed-array ribbon pool (zero GC!)
+      this.rActive = new Uint8Array(WIND_MAX_RIBBONS);
+      this.rDepth = new Float32Array(WIND_MAX_RIBBONS);
+      this.rAge = new Float32Array(WIND_MAX_RIBBONS);
+      this.rLife = new Float32Array(WIND_MAX_RIBBONS);
+      this.rHeadIdx = new Uint8Array(WIND_MAX_RIBBONS);
+      this.rCount = new Uint8Array(WIND_MAX_RIBBONS);
+      this.rHX = new Float32Array(WIND_MAX_RIBBONS);
+      this.rHY = new Float32Array(WIND_MAX_RIBBONS);
+      this.rGlyphCode = new Int8Array(WIND_MAX_RIBBONS);
+      this.rStyle = new Uint8Array(WIND_MAX_RIBBONS); // per-ribbon glyph flavor
+
+      const totalPts = WIND_MAX_RIBBONS * WIND_MAX_TRAIL;
+      this.rX = new Float32Array(totalPts);
+      this.rY = new Float32Array(totalPts);
+      this.rAng = new Float32Array(totalPts);
+      this.rCode = new Int8Array(totalPts);
+
+      // Flat typed-array vorticity eddy pool (zero GC!)
+      this.eActive = new Uint8Array(WIND_MAX_EDDIES);
+      this.eX = new Float32Array(WIND_MAX_EDDIES);
+      this.eY = new Float32Array(WIND_MAX_EDDIES);
+      this.eDepth = new Float32Array(WIND_MAX_EDDIES);
+      this.eAge = new Float32Array(WIND_MAX_EDDIES);
+      this.eLife = new Float32Array(WIND_MAX_EDDIES);
+      this.eSpin = new Uint8Array(WIND_MAX_EDDIES); // 0=gentle, 1=storm
+
+      this._w = { u: 0, v: 0 };
+      this._w1 = { u: 0, v: 0 };
+      this._w2 = { u: 0, v: 0 };
+      this._spawnCd = 0;
+      this._eddyCd = 0;
+      this._effSpeed = 0.8;
+    }
+
+    setMode(mode) {
+      const m = String(mode || 'auto').toLowerCase();
+      if (WIND_MODES.indexOf(m) === -1) return this.mode;
+      this.mode = m;
+      return this.mode;
+    }
+
+    resize(W, H, pxPerMeter) {
+      this.widthM = Math.max(0.4, W / Math.max(100, pxPerMeter));
+      this.heightM = Math.max(0.4, H / Math.max(100, pxPerMeter));
+      if (W < 640) {
+        this.maxRibbons = 12;
+        this.maxEddies = 4;
+      } else if (W <= 1440) {
+        this.maxRibbons = 22;
+        this.maxEddies = 6;
+      } else {
+        this.maxRibbons = 36;
+        this.maxEddies = 8;
+      }
+      // Trim excess ribbons cleanly if shrinking viewport
+      for (let i = this.maxRibbons; i < WIND_MAX_RIBBONS; i++) {
+        this.rActive[i] = 0;
+      }
+    }
+
+    _effectiveSpeed(windField) {
+      const s = windField ? windField.slider : 0;
+      const shakeSpd = windField
+        ? Math.sqrt(windField.shakeVX * windField.shakeVX + windField.shakeVY * windField.shakeVY) * 0.42
+        : 0;
+      return clamp(Math.max(s, shakeSpd), 0, 3);
+    }
+
+    _targetActiveRibbons(effSpeed) {
+      if (this.mode === 'off' || effSpeed < 0.25) return 0;
+      const modeScale = this.mode === 'minimal' ? 0.35 : (this.mode === 'streaks' ? 1.15 : 1.0);
+      const frac = clamp((effSpeed - 0.25) / 2.75, 0, 1);
+      return Math.min(this.maxRibbons, Math.round(this.maxRibbons * (0.28 + 0.72 * frac) * modeScale));
+    }
+
+    _ribbonLenForSpeed(effSpeed) {
+      // Smoothly matches the 5 regimes: 0 -> 3..5 -> 5..9 -> 8..14 -> 12..20
+      if (effSpeed < 0.25) return 0;
+      if (effSpeed < 0.85) return Math.round(lerp(3, 5, (effSpeed - 0.25) / 0.60));
+      if (effSpeed < 1.65) return Math.round(lerp(5, 9, (effSpeed - 0.85) / 0.80));
+      if (effSpeed < 2.40) return Math.round(lerp(8, 14, (effSpeed - 1.65) / 0.75));
+      return Math.round(lerp(14, 20, (effSpeed - 2.40) / 0.60));
+    }
+
+    _alphaForSpeed(effSpeed) {
+      // Brightened to remain clearly legible over pure black (accounting for #tree-canvas opacity)
+      let a;
+      if (effSpeed < 0.25) a = 0.42;
+      else if (effSpeed < 0.85) a = lerp(0.46, 0.64, (effSpeed - 0.25) / 0.60);
+      else if (effSpeed < 1.65) a = lerp(0.64, 0.78, (effSpeed - 0.85) / 0.80);
+      else if (effSpeed < 2.40) a = lerp(0.78, 0.90, (effSpeed - 1.65) / 0.75);
+      else a = lerp(0.90, 1.00, (effSpeed - 2.40) / 0.60);
+      if (this.mode === 'minimal') a *= 0.62;
+      else if (this.mode === 'streaks') a = Math.min(1.0, a * 1.25);
+      return a;
+    }
+
+    _spawnRibbon(idx, windField, effSpeed) {
+      const rng = this._rng;
+      const ws = this._w;
+      // Height-aware rejection sampling: denser in canopy air where |W| is stronger!
+      let sx = 0, sy = 0.5, depth = 0.7;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        depth = 0.45 + rng() * 0.55;
+        sy = 0.10 + Math.pow(rng(), 0.78) * (this.heightM * 0.86);
+        sx = rng() * this.widthM;
+        windField.sampleVector(sx, sy, depth, ws);
+        const spd = Math.sqrt(ws.u * ws.u + ws.v * ws.v);
+        if (spd > 0.35 + attempt * 0.1 || attempt === 2) break;
+      }
+
+      // If strong steady breeze blows left->right, bias some spawns slightly left of center
+      if (ws.u > 1.2 && rng() < 0.55) {
+        sx = -0.06 + rng() * this.widthM * 0.45;
+      } else if (ws.u < -1.2 && rng() < 0.55) {
+        sx = this.widthM * 0.55 + rng() * this.widthM * 0.51;
+      }
+
+      const ang = Math.atan2(ws.v, ws.u);
+      const code = pickRibbonAngleCode(ang, 0);
+      const base = idx * WIND_MAX_TRAIL;
+
+      this.rActive[idx] = 1;
+      this.rDepth[idx] = depth;
+      this.rAge[idx] = 0;
+      this.rLife[idx] = lerp(1.9, 1.0, clamp(effSpeed / 3.0, 0, 1)) + rng() * 0.9;
+      this.rHeadIdx[idx] = 0;
+      this.rCount[idx] = 1;
+      this.rHX[idx] = sx;
+      this.rHY[idx] = sy;
+      this.rGlyphCode[idx] = code;
+      this.rStyle[idx] = (rng() * 3) | 0;
+
+      this.rX[base] = sx;
+      this.rY[base] = sy;
+      this.rAng[base] = ang;
+      this.rCode[base] = code;
+    }
+
+    _trySpawnEddy(windField, effSpeed) {
+      if (this.mode === 'off' || this.mode === 'minimal' || effSpeed <= 0.9) return;
+      let slot = -1;
+      for (let i = 0; i < this.maxEddies; i++) {
+        if (!this.eActive[i]) { slot = i; break; }
+      }
+      if (slot < 0) return;
+
+      const rng = this._rng;
+      const eps = 0.035;
+      const w1 = this._w1, w2 = this._w2;
+      const thresh = lerp(2.8, 1.6, clamp((effSpeed - 0.9) / 2.1, 0, 1));
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const depth = 0.48 + rng() * 0.50;
+        const ex = rng() * this.widthM;
+        const ey = 0.16 + rng() * (this.heightM * 0.72);
+        // Central-difference 2D vorticity: ω = ∂v/∂x - ∂u/∂y
+        windField.sampleVector(ex + eps, ey, depth, w1);
+        windField.sampleVector(ex - eps, ey, depth, w2);
+        const dvdx = (w1.v - w2.v) / (2 * eps);
+        windField.sampleVector(ex, ey + eps, depth, w1);
+        windField.sampleVector(ex, Math.max(0.03, ey - eps), depth, w2);
+        const dudy = (w1.u - w2.u) / (2 * eps);
+        const vort = Math.abs(dvdx - dudy);
+        if (vort >= thresh) {
+          this.eActive[slot] = 1;
+          this.eX[slot] = ex;
+          this.eY[slot] = ey;
+          this.eDepth[slot] = depth;
+          this.eAge[slot] = 0;
+          this.eLife[slot] = 0.45 + rng() * 0.45;
+          this.eSpin[slot] = effSpeed > 1.85 ? 1 : 0;
+          return;
+        }
+      }
+    }
+
+    step(dt, windField) {
+      if (this.mode === 'off' || !windField || !windField.enabled) {
+        this._effSpeed = 0;
+        return;
+      }
+      const effSpeed = this._effectiveSpeed(windField);
+      this._effSpeed = effSpeed;
+      const targetActive = this._targetActiveRibbons(effSpeed);
+      const ws = this._w;
+      const minSpacingM = 0.017; // ~12-15 px between trail glyphs at any wind speed
+      const minSpacingSq = minSpacingM * minSpacingM;
+      const wM = this.widthM;
+      const hM = this.heightM;
+
+      let activeCount = 0;
+      for (let i = 0; i < this.maxRibbons; i++) {
+        if (!this.rActive[i]) continue;
+        const age = this.rAge[i] + dt;
+        if (age >= this.rLife[i]) {
+          this.rActive[i] = 0;
+          continue;
+        }
+        this.rAge[i] = age;
+
+        const depth = this.rDepth[i];
+        let hx = this.rHX[i];
+        let hy = this.rHY[i];
+        windField.sampleVector(hx, hy > 0.032 ? hy : 0.032, depth, ws);
+
+        // Exact physical advection (scaled slightly for visual readability in storm!)
+        const advScale = 0.34 + 0.16 * (depth - 0.45) / 0.55;
+        hx += ws.u * advScale * dt;
+        hy += ws.v * advScale * dt;
+
+        // Kill cleanly if advected far offscreen (no wrap-line artifacts!)
+        if (hx < -0.22 || hx > wM + 0.22 || hy < 0.02 || hy > hM + 0.15) {
+          this.rActive[i] = 0;
+          continue;
+        }
+        this.rHX[i] = hx;
+        this.rHY[i] = hy;
+
+        const base = i * WIND_MAX_TRAIL;
+        const hi = this.rHeadIdx[i];
+        const px = this.rX[base + hi];
+        const py = this.rY[base + hi];
+        const dx = hx - px;
+        const dy = hy - py;
+        if (dx * dx + dy * dy >= minSpacingSq) {
+          const next = (hi + 1) % WIND_MAX_TRAIL;
+          const ang = Math.atan2(ws.v, ws.u);
+          const code = pickRibbonAngleCode(ang, this.rGlyphCode[i]);
+          this.rGlyphCode[i] = code;
+          this.rHeadIdx[i] = next;
+          this.rX[base + next] = hx;
+          this.rY[base + next] = hy;
+          this.rAng[base + next] = ang;
+          this.rCode[base + next] = code;
+          if (this.rCount[i] < WIND_MAX_TRAIL) this.rCount[i]++;
+        }
+        activeCount++;
+      }
+
+      // Stagger spawns smoothly so ribbons fade in organically
+      this._spawnCd -= dt;
+      if (activeCount < targetActive && this._spawnCd <= 0) {
+        for (let i = 0; i < this.maxRibbons; i++) {
+          if (!this.rActive[i]) {
+            this._spawnRibbon(i, windField, effSpeed);
+            this._spawnCd = lerp(0.14, 0.025, clamp(effSpeed / 3.0, 0, 1));
+            break;
+          }
+        }
+      }
+
+      // Layer 2: Vorticity eddy curls
+      for (let i = 0; i < this.maxEddies; i++) {
+        if (!this.eActive[i]) continue;
+        const age = this.eAge[i] + dt;
+        if (age >= this.eLife[i]) {
+          this.eActive[i] = 0;
+          continue;
+        }
+        this.eAge[i] = age;
+        windField.sampleVector(this.eX[i], this.eY[i] > 0.032 ? this.eY[i] : 0.032, this.eDepth[i], ws);
+        this.eX[i] += ws.u * 0.34 * dt;
+        this.eY[i] += ws.v * 0.34 * dt;
+      }
+
+      this._eddyCd -= dt;
+      if (this._eddyCd <= 0) {
+        this._eddyCd = lerp(0.45, 0.14, clamp((effSpeed - 0.9) / 2.1, 0, 1));
+        this._trySpawnEddy(windField, effSpeed);
+      }
+    }
+
+    _pickGlyph(code, stepFromHead, segLen, effSpeed, style) {
+      if (code === 1) return '/';
+      if (code === 2) return '\\';
+      if (code === 3) return '(';
+      if (code === 4) return ')';
+      // Horizontal/silky regime glyphs (0.25 -> 3.0)
+      const tailFrac = stepFromHead / Math.max(1, segLen);
+      if (tailFrac > 0.72) return '·';
+      if (effSpeed < 0.85) {
+        return style === 0 ? '~' : (tailFrac < 0.3 ? '-' : '~');
+      }
+      if (effSpeed < 1.65) {
+        if (tailFrac < 0.25) return style === 0 ? '—' : '-';
+        return style === 1 ? '~' : '-';
+      }
+      if (effSpeed < 2.40) {
+        if (tailFrac < 0.32) return style === 0 ? '—' : '=';
+        return '-';
+      }
+      // Storm / Tempest
+      if (tailFrac < 0.30) return style === 0 ? '≡' : (style === 1 ? '=' : '—');
+      if (tailFrac < 0.58) return '=';
+      return '~';
+    }
+
+    drawBand(ctx, minDepth, maxDepth, pxPerM, H, fontSize) {
+      if (this.mode === 'off') return;
+      const effSpeed = this._effSpeed;
+      if (effSpeed < 0.25) return;
+
+      const drawLen = this._ribbonLenForSpeed(effSpeed);
+      if (drawLen <= 0) return;
+
+      const baseAlpha = this._alphaForSpeed(effSpeed);
+      ctx.font = `500 ${fontSize + 1.2}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Layer 1: Streamline Ribbons in [minDepth, maxDepth)
+      for (let i = 0; i < this.maxRibbons; i++) {
+        if (!this.rActive[i]) continue;
+        const d = this.rDepth[i];
+        if (d < minDepth || d >= maxDepth) continue;
+
+        const lifeFrac = this.rAge[i] / this.rLife[i];
+        const envIn = lifeFrac < 0.20 ? lifeFrac / 0.20 : 1;
+        const envOut = lifeFrac > 0.75 ? (1 - lifeFrac) / 0.25 : 1;
+        const env = clamp(Math.min(envIn, envOut), 0, 1);
+        if (env <= 0.02) continue;
+
+        const count = Math.min(this.rCount[i], drawLen);
+        const hi = this.rHeadIdx[i];
+        const base = i * WIND_MAX_TRAIL;
+        const style = this.rStyle[i];
+        const depthAlpha = Math.min(1.0, baseAlpha * env * lerp(0.76, 1.12, (d - 0.45) / 0.55));
+
+        ctx.fillStyle = effSpeed >= 2.0 ? '#ffffff' : '#f4f3ee';
+        for (let s = 0; s < count; s++) {
+          const idx = (hi - s + WIND_MAX_TRAIL) % WIND_MAX_TRAIL;
+          const tail = 1 - s / Math.max(1, drawLen);
+          const a = depthAlpha * Math.pow(tail, 1.05);
+          if (a <= 0.02) continue;
+          ctx.globalAlpha = a;
+          const ch = this._pickGlyph(this.rCode[base + idx], s, count, effSpeed, style);
+          ctx.fillText(ch, this.rX[base + idx] * pxPerM, H - this.rY[base + idx] * pxPerM);
+        }
+      }
+
+      // Layer 2: Vorticity Eddy Curls in [minDepth, maxDepth)
+      if (this.mode !== 'minimal' && effSpeed > 0.9) {
+        const eddyAlpha = clamp(baseAlpha * 1.05, 0.35, 0.96);
+        for (let i = 0; i < this.maxEddies; i++) {
+          if (!this.eActive[i]) continue;
+          const d = this.eDepth[i];
+          if (d < minDepth || d >= maxDepth) continue;
+          const lf = this.eAge[i] / this.eLife[i];
+          const env = Math.sin(PI * clamp(lf, 0, 1));
+          const a = eddyAlpha * env;
+          if (a <= 0.03) continue;
+          const seq = this.eSpin[i] ? EDDY_STORM : EDDY_GENTLE;
+          const frame = ((this.eAge[i] * 10) | 0) & 3;
+          ctx.globalAlpha = a;
+          ctx.fillStyle = this.eSpin[i] ? '#f3cf86' : '#f4f3ee';
+          ctx.fillText(seq[frame], this.eX[i] * pxPerM, H - this.eY[i] * pxPerM);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
   // ── Species Leaf Profiles (narrow petiole at s=0, clean tip at s=1) ───────
   function leafProfile(shape, s) {
     if (s < 0.14) return 0.0;
@@ -2291,6 +2730,7 @@
       // Core V2.1 Physics Subsystems
       this.stepper = new FixedStepper(FIXED_H, 24);
       this.windField = new WindField(2027);
+      this.windVisuals = new WindVisuals(7717);
       this.contacts = new ContactSolver();
       this.grass = null;
 
@@ -2311,9 +2751,10 @@
       this.moteLife = new Float32Array(this.MAX_MOTES); // <0 = persistent ambient, >0 = shed burst countdown
       this.moteWarm = new Uint8Array(this.MAX_MOTES);
       this.moteCharIdx = new Uint8Array(this.MAX_MOTES);
-      this.moteChars = ['.', '·', "'", ',', '`'];
-      this.ambientCount = 44;
-      this._shedCursor = 44;
+      this.moteIsPetal = new Uint8Array(this.MAX_MOTES);
+      this.moteChars = ['.', '·', "'", ',', '`', '*', '°', '~'];
+      this.ambientCount = 42;
+      this._shedCursor = 42;
 
       this.keyLight = norm3(-0.55, 0.62, 0.56);
       this.reducedMotion = typeof window !== 'undefined' &&
@@ -2357,7 +2798,8 @@
 
     _buildMotes(W, H, mobile) {
       const rng = mulberry32(9911);
-      const count = mobile ? 26 : (W >= 1440 ? 58 : 44);
+      // Plan §4 responsive mote budgets: 24 mobile / 42 laptop / 60 desktop
+      const count = W < 640 ? 24 : (W > 1440 ? 60 : 42);
       this.ambientCount = count;
       this._shedCursor = count;
       const wM = W / this.pxPerMeter;
@@ -2371,17 +2813,21 @@
         this.moteDepth[i] = 0.25 + rng() * 0.75;
         this.motePhase[i] = rng() * TAU;
         this.moteLife[i] = -1; // persistent ambient mote
-        this.moteWarm[i] = rng() < 0.28 ? 1 : 0;
-        this.moteCharIdx[i] = Math.floor(rng() * this.moteChars.length);
+        this.moteWarm[i] = rng() < 0.30 ? 1 : 0;
+        this.moteCharIdx[i] = Math.floor(rng() * 5);
+        this.moteIsPetal[i] = 0;
       }
       for (let i = count; i < this.MAX_MOTES; i++) {
         this.moteLife[i] = 0; // inactive burst slot
+        this.moteIsPetal[i] = 0;
       }
     }
 
     _emitPollen(xm, ym, vx, vy, depth) {
       const idx = this._shedCursor;
       this._shedCursor = this._shedCursor + 1 >= this.MAX_MOTES ? this.ambientCount : this._shedCursor + 1;
+      const effSpeed = this.windVisuals ? this.windVisuals._effSpeed : this.windField.slider;
+      const isPetal = effSpeed > 1.2 && Math.random() < 0.45 ? 1 : 0;
       const jitterX = (Math.random() - 0.5) * 0.45;
       const jitterY = (Math.random() - 0.25) * 0.45;
       this.moteX[idx] = xm;
@@ -2390,9 +2836,12 @@
       this.moteVY[idx] = vy + jitterY;
       this.moteDepth[idx] = depth;
       this.motePhase[idx] = Math.random() * TAU;
-      this.moteLife[idx] = 2.6 + Math.random() * 2.2;
-      this.moteWarm[idx] = 1; // shed blossom pollen is warm golden-yellow!
-      this.moteCharIdx[idx] = Math.random() < 0.5 ? 0 : 1;
+      this.moteLife[idx] = isPetal ? (3.0 + Math.random() * 2.4) : (2.6 + Math.random() * 2.2);
+      this.moteWarm[idx] = isPetal ? 0 : 1; // pollen golden, shed petals monochrome silver!
+      this.moteIsPetal[idx] = isPetal;
+      this.moteCharIdx[idx] = isPetal
+        ? (5 + Math.floor(Math.random() * 3)) // '*', '°', '~'
+        : Math.floor(Math.random() * 2);      // '.', '·'
     }
 
     _buildGroundStrip(W, H, mobile) {
@@ -2417,6 +2866,14 @@
       return this.windField.setTargetSlider(value);
     }
 
+    get windVisualMode() {
+      return this.windVisuals.mode;
+    }
+
+    setWindVisualMode(mode) {
+      return this.windVisuals.setMode(mode);
+    }
+
     setPointer(xPx, yPx, vxPx, vyPx, active) {
       const wf = this.windField;
       if (!active) {
@@ -2429,6 +2886,17 @@
       wf.pointerY = (this.H - yPx) / pxPerM;
       wf.pointerVX = clamp(vxPx / pxPerM, -8, 8);
       wf.pointerVY = clamp(-vyPx / pxPerM, -8, 8);
+    }
+
+    // Mobile accelerometer shake -> D'Alembert stem inertia + coherent wind burst
+    applyShake(axMs2, ayMs2) {
+      const wf = this.windField;
+      const ax = clamp(Number(axMs2) || 0, -22, 22);
+      const ay = clamp(Number(ayMs2) || 0, -22, 22);
+      wf.shakeAX = clamp(wf.shakeAX * 0.35 + ax * 0.85, -22, 22);
+      wf.shakeAY = clamp(wf.shakeAY * 0.35 + ay * 0.70, -16, 16);
+      wf.shakeVX = clamp(wf.shakeVX - ax * 0.42, -11, 11);
+      wf.shakeVY = clamp(wf.shakeVY - ay * 0.18, -4.5, 4.5);
     }
 
     setSpecies(name) {
@@ -2484,6 +2952,7 @@
 
       this._buildGroundStrip(W, H, this.mobile);
       this._buildMotes(W, H, this.mobile);
+      this.windVisuals.resize(W, H, this.pxPerMeter);
       this.stepper.reset();
       this._lastTimeSec = -1;
     }
@@ -2750,10 +3219,16 @@
           this.grass.step(hSlow, this.windField);
         }
 
-        // Zero-GC SoA pollen advection (ambient + gust-shed bursts)
+        // Zero-GC SoA wind visuals (advected streamline ribbons + curl eddies) at 60 Hz
+        if (this.windVisuals) {
+          this.windVisuals.step(hSlow, this.windField);
+        }
+
+        // Zero-GC SoA pollen & shed petal advection (ambient + gust-shed bursts)
         const wM = this.W / this.pxPerMeter;
         const hM = this.H / this.pxPerMeter;
         const ws = this._windScratch;
+        const gt = this.windField.gustTime;
         for (let i = 0; i < this.MAX_MOTES; i++) {
           const life = this.moteLife[i];
           if (life === 0) continue;
@@ -2761,8 +3236,9 @@
           this.windField.sampleVector(this.moteX[i], this.moteY[i] > 0.032 ? this.moteY[i] : 0.032, this.moteDepth[i], ws);
           if (life < 0) {
             const scale = 0.30 + 0.65 * this.moteDepth[i];
+            const bob = Math.sin(gt * 1.4 + this.motePhase[i]) * 0.022;
             this.moteX[i] += ws.u * scale * hSlow;
-            this.moteY[i] += (ws.v * scale - 0.018 * this.moteDepth[i]) * hSlow;
+            this.moteY[i] += (ws.v * scale + bob - 0.014 * this.moteDepth[i]) * hSlow;
             if (this.moteX[i] > wM + 0.05) this.moteX[i] = -0.04;
             if (this.moteX[i] < -0.05) this.moteX[i] = wM + 0.04;
             if (this.moteY[i] < -0.02) { this.moteY[i] = hM + 0.03; this.moteX[i] = Math.random() * wM; }
@@ -2774,9 +3250,11 @@
               continue;
             }
             this.moteLife[i] = nl;
-            const kDrag = 4.2;
+            const isPetal = this.moteIsPetal[i];
+            const kDrag = isPetal ? 3.4 : 4.2;
+            const flutter = isPetal ? Math.sin(gt * 7.5 + this.motePhase[i]) * 0.35 : 0;
             this.moteVX[i] += (ws.u - this.moteVX[i]) * kDrag * hSlow;
-            this.moteVY[i] += (ws.v - this.moteVY[i]) * kDrag * hSlow - 0.16 * hSlow;
+            this.moteVY[i] += (ws.v + flutter - this.moteVY[i]) * kDrag * hSlow - (isPetal ? 0.11 : 0.16) * hSlow;
             this.moteX[i] += this.moteVX[i] * hSlow;
             this.moteY[i] += this.moteVY[i] * hSlow;
           }
@@ -2878,21 +3356,26 @@
 
       const alpha = this.stepper.alpha;
 
-      // 0. Drifting ambient + gust-shed pollen motes (depth-only alpha!)
-      ctx.font = `500 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (let i = 0; i < this.MAX_MOTES; i++) {
-        const life = this.moteLife[i];
-        if (life === 0) continue;
-        const fade = life < 0 ? 1 : Math.min(1, life / 1.2);
-        const mx = this.moteX[i] * pxPerM;
-        const my = H - this.moteY[i] * pxPerM;
-        ctx.globalAlpha = clamp((0.12 + 0.30 * this.moteDepth[i]) * fade, 0.04, 0.58);
-        ctx.fillStyle = this.moteWarm[i] ? '#e2bd80' : '#dfded9';
-        ctx.fillText(this.moteChars[this.moteCharIdx[i]], mx, my);
-      }
-      ctx.globalAlpha = 1;
+      // 0. Helper to render motes/petals in a depth band (interleaved with wind & flowers!)
+      const drawMotesBand = (minD, maxD) => {
+        ctx.font = `500 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < this.MAX_MOTES; i++) {
+          const life = this.moteLife[i];
+          if (life === 0) continue;
+          const md = this.moteDepth[i];
+          if (md < minD || md >= maxD) continue;
+          const fade = life < 0 ? 1 : Math.min(1, life / 1.2);
+          const mx = this.moteX[i] * pxPerM;
+          const my = H - this.moteY[i] * pxPerM;
+          const isPetal = this.moteIsPetal[i];
+          ctx.globalAlpha = clamp((isPetal ? (0.48 + 0.42 * md) : (0.24 + 0.36 * md)) * fade, 0.08, 0.88);
+          ctx.fillStyle = this.moteWarm[i] ? '#f3cf86' : '#f4f3ee';
+          ctx.fillText(this.moteChars[this.moteCharIdx[i]], mx, my);
+        }
+        ctx.globalAlpha = 1;
+      };
 
       // 1. Gather & depth-sort active flowers back-to-front (preserves parallax!)
       const active = this._activeList;
@@ -2909,8 +3392,19 @@
       }
       active.sort((a, b) => a.depth - b.depth);
 
+      // Depth-interleaved rendering (Plan §4):
+      // Back wind (<0.65) -> back flowers -> Mid wind (0.65..0.85) -> mid/front flowers -> Front wind (>=0.85)
+      drawMotesBand(0.0, 0.65);
+      this.windVisuals.drawBand(ctx, 0.0, 0.65, pxPerM, H, fontSize);
+      let midWindDrawn = false;
+
       for (let idx = 0; idx < active.length; idx++) {
         const fl = active[idx];
+        if (!midWindDrawn && fl.depth >= 0.65) {
+          drawMotesBand(0.65, 0.85);
+          this.windVisuals.drawBand(ctx, 0.65, 0.85, pxPerM, H, fontSize);
+          midWindDrawn = true;
+        }
         const localProgress = fl._localProgress;
         // Depth-only alpha (V2.1 §9.4: removes velocity flicker shimmer!)
         const flowerAlpha = clamp(lerp(0.45, 0.96, fl.depth), 0.40, 0.98);
@@ -2953,17 +3447,29 @@
           ctx.arc(tipX, tipY, occR, 0, TAU);
           ctx.fill();
 
-          if (localProgress >= 1 && fl.blossomCanvas && fl.blossomCtx) {
-            if (!fl.blossomValid) {
+          if (fl.blossomCanvas && fl.blossomCtx) {
+            // Use the EXACT same offscreen coordinate grid & hTheta rotation during
+            // BOTH growth and full bloom — zero blink/snap when localProgress hits 1.0!
+            if (localProgress >= 1) {
+              if (!fl.blossomValid) {
+                this._clearBuffers();
+                this._renderBlossomToBuffers(fl, fl.blossomCX, fl.blossomCY, 1, fl.blossomCanvas.width, fl.blossomCanvas.height);
+                fl.blossomCtx.clearRect(0, 0, fl.blossomCanvas.width, fl.blossomCanvas.height);
+                this._flushToContext(fl.blossomCtx);
+                fl.blossomValid = true;
+                fl._blossomProgress = 1;
+              }
+            } else if (fl._blossomProgress === undefined || Math.abs(localProgress - fl._blossomProgress) > 0.003 || fl.blossomValid) {
               this._clearBuffers();
-              this._renderBlossomToBuffers(fl, fl.blossomCX, fl.blossomCY, 1, fl.blossomCanvas.width, fl.blossomCanvas.height);
+              this._renderBlossomToBuffers(fl, fl.blossomCX, fl.blossomCY, localProgress, fl.blossomCanvas.width, fl.blossomCanvas.height);
               fl.blossomCtx.clearRect(0, 0, fl.blossomCanvas.width, fl.blossomCanvas.height);
               this._flushToContext(fl.blossomCtx);
-              fl.blossomValid = true;
+              fl.blossomValid = false;
+              fl._blossomProgress = localProgress;
             }
             // Subtle trailing motion smear only during high-speed whipping (> 0.85 m/s)
             const speed = Math.hypot(head.vx, head.vy);
-            if (speed > 0.85) {
+            if (localProgress >= 1 && speed > 0.85) {
               ctx.save();
               ctx.globalAlpha = flowerAlpha * 0.16;
               ctx.translate(head.px * pxPerM + Math.sin(head.pTheta) * offsetPx, (H - head.py * pxPerM) - Math.cos(head.pTheta) * offsetPx);
@@ -2977,13 +3483,29 @@
             ctx.drawImage(fl.blossomCanvas, -fl.blossomCX, -fl.blossomCY);
             ctx.restore();
           } else {
+            // Headless canvas fallback (still rotated identically with hTheta!)
+            const cxOff = fl.flowerSize * 1.6;
+            const cyOff = fl.flowerSize * 1.6;
+            ctx.save();
+            ctx.translate(tipX, tipY);
+            ctx.rotate(hTheta);
+            ctx.translate(-cxOff, -cyOff);
             this._clearBuffers();
-            this._renderBlossomToBuffers(fl, tipX, tipY, localProgress, this.W, this.H);
+            this._renderBlossomToBuffers(fl, cxOff, cyOff, localProgress, this.W, this.H);
             this._flushToContext(ctx);
+            ctx.restore();
           }
         }
         ctx.restore();
       }
+
+      if (!midWindDrawn) {
+        drawMotesBand(0.65, 0.85);
+        this.windVisuals.drawBand(ctx, 0.65, 0.85, pxPerM, H, fontSize);
+      }
+      // Foreground wind ribbons, eddies, & shed petals (>= 0.85)
+      drawMotesBand(0.85, 1.05);
+      this.windVisuals.drawBand(ctx, 0.85, 1.05, pxPerM, H, fontSize);
 
       // 2. Per-blade 3-node PBD grass meadow (coherent traveling waves!)
       const meadowGrow = smooth(0.0, 0.45, progress);
@@ -3023,6 +3545,7 @@
     sampleWind,
     FixedStepper,
     WindField,
+    WindVisuals,
     StemSolver,
     LeafSolver,
     SeamlessLeaf: LeafSolver,

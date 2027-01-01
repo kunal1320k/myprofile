@@ -13,7 +13,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="index.css?v=20270101_flora_v10">
+  <link rel="stylesheet" href="index.css?v=20270102_flora_v27">
 </head>
 
 <body class="raw">
@@ -68,12 +68,17 @@
 
     <!-- Minimal ASCII wind speed slider (0.0 calm -> 3.0 turbulent storm) -->
     <div id="wind-control" class="wind-control" aria-label="Wind speed control">
-      <div class="wind-readout">
-        <span id="wind-state" class="wind-state">breeze</span>
-        <span id="wind-ascii-bar" class="wind-ascii-bar" aria-hidden="true">[===o-------]</span>
-        <span id="wind-value" class="wind-value">0.8x</span>
+      <div class="wind-readout-wrap">
+        <div class="wind-readout">
+          <span id="wind-state" class="wind-state">wind</span>
+          <span id="wind-ascii-bar" class="wind-ascii-bar" aria-hidden="true">[====o------]</span>
+          <span id="wind-value" class="wind-value">1.2x</span>
+        </div>
+        <input id="wind-slider" class="wind-slider" type="range" min="0" max="3" step="0.05" value="1.2" aria-label="Wind speed">
       </div>
-      <input id="wind-slider" class="wind-slider" type="range" min="0" max="3" step="0.05" value="0.8" aria-label="Wind speed">
+      <div class="wind-visual-row">
+        <button id="wind-visual-btn" class="wind-visual-btn" type="button" title="Cycle wind visuals (auto, minimal, streaks, off)" aria-label="Wind visuals mode">air: auto</button>
+      </div>
     </div>
     
     <div id="content-scroll-wrap" class="content-scroll-wrap">
@@ -267,8 +272,8 @@
 
   <!-- Spotify IFrame API for bidirectional playback sync and control -->
   <script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
-  <script src="asciiflora/flora.js?v=20270102_flora_v23"></script>
-  <script src="index.js?v=20270102_flora_v23"></script>
+  <script src="asciiflora/flora.js?v=20270102_flora_v27"></script>
+  <script src="index.js?v=20270102_flora_v27"></script>
 </body>
 
 </html>

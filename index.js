@@ -728,13 +728,24 @@ window.setFlowerSpecies = function (name) {
   return true;
 };
 
-// ── ASCII WIND SPEED SLIDER (top-left of autumn page) ───────────────────────
+// ── ASCII WIND SPEED SLIDER / MOBILE SHAKE SENSOR (top-left of autumn page) ─
+const windControlEl = document.getElementById('wind-control');
 const windSlider = document.getElementById('wind-slider');
 const windAsciiBar = document.getElementById('wind-ascii-bar');
 const windValueEl = document.getElementById('wind-value');
 const windStateEl = document.getElementById('wind-state');
 
+let shakeModeActive = false;
+let shakeListening = false;
+let shakeUiRaf = 0;
+let shakeMeterX = 0; // -1..+1 live swing indicator
+let shakeMeterMag = 0; // 0..1 intensity
+let gravInit = false;
+let gravX = 0, gravY = 0, gravZ = 0;
+let lastShakeUiMs = 0;
+
 function renderWindSliderUI(speed) {
+  if (shakeModeActive) return;
   const max = 3.0;
   const slots = 11;
   const pos = Math.round((clamp(speed, 0, max) / max) * (slots - 1));
@@ -754,7 +765,151 @@ function renderWindSliderUI(speed) {
   }
 }
 
+function renderShakeUI() {
+  if (!shakeModeActive) return;
+  const slots = 11;
+  const mid = 5;
+  const pos = clamp(Math.round(mid + shakeMeterX * mid), 0, slots - 1);
+  let bar = '[';
+  for (let i = 0; i < slots; i++) {
+    bar += i === pos ? 'o' : (Math.min(pos, mid) <= i && i <= Math.max(pos, mid) && pos !== mid ? '~' : '-');
+  }
+  bar += ']';
+  if (windAsciiBar) windAsciiBar.textContent = bar;
+  if (windStateEl) {
+    windStateEl.textContent = shakeMeterMag < 0.14 ? 'shake'
+      : shakeMeterMag < 0.45 ? 'sway'
+      : shakeMeterMag < 0.75 ? 'gust'
+      : 'storm';
+  }
+  if (windValueEl) {
+    windValueEl.textContent = shakeMeterMag < 0.1 ? 'phone' : `${(shakeMeterMag * 3).toFixed(1)}g`;
+  }
+}
+
+function tickShakeUiDecay() {
+  shakeUiRaf = 0;
+  if (!shakeModeActive) return;
+  shakeMeterX *= 0.86;
+  shakeMeterMag *= 0.88;
+  renderShakeUI();
+  if (Math.abs(shakeMeterX) > 0.02 || shakeMeterMag > 0.02) {
+    shakeUiRaf = requestAnimationFrame(tickShakeUiDecay);
+  } else {
+    shakeMeterX = 0;
+    shakeMeterMag = 0;
+    renderShakeUI();
+  }
+}
+
+function activateShakeMode() {
+  if (shakeModeActive) return;
+  shakeModeActive = true;
+  if (windControlEl) {
+    windControlEl.classList.add('shake-mode');
+    windControlEl.setAttribute('aria-label', 'Shake your phone to shake the flowers');
+  }
+  if (windSlider) {
+    windSlider.disabled = true;
+    windSlider.setAttribute('aria-hidden', 'true');
+  }
+  // Turn off steady wind so phone shaking drives the meadow cleanly
+  if (floraRenderer) floraRenderer.setWindSpeed(0.0);
+  renderShakeUI();
+}
+
+function onDeviceMotion(ev) {
+  let ax = null, ay = null, az = null;
+  const lin = ev && ev.acceleration;
+  const inc = ev && ev.accelerationIncludingGravity;
+  if (lin && Number.isFinite(lin.x) && Number.isFinite(lin.y)) {
+    ax = lin.x;
+    ay = lin.y;
+    az = Number.isFinite(lin.z) ? lin.z : 0;
+  } else if (inc && Number.isFinite(inc.x) && Number.isFinite(inc.y)) {
+    const gx0 = inc.x;
+    const gy0 = inc.y;
+    const gz0 = Number.isFinite(inc.z) ? inc.z : 0;
+    if (!gravInit) {
+      gravX = gx0; gravY = gy0; gravZ = gz0;
+      gravInit = true;
+      activateShakeMode();
+      return;
+    }
+    gravX = gravX * 0.85 + gx0 * 0.15;
+    gravY = gravY * 0.85 + gy0 * 0.15;
+    gravZ = gravZ * 0.85 + gz0 * 0.15;
+    ax = gx0 - gravX;
+    ay = gy0 - gravY;
+    az = gz0 - gravZ;
+  } else {
+    return;
+  }
+
+  // Real accelerometer confirmed on mobile — switch off wind slider into shake mode!
+  activateShakeMode();
+
+  // Align sensor X/Y axes with portrait vs landscape orientation
+  const angle = (screen && screen.orientation && typeof screen.orientation.angle === 'number')
+    ? screen.orientation.angle
+    : (typeof window.orientation === 'number' ? window.orientation : 0);
+  let sx = ax, sy = ay;
+  if (angle === 90) { sx = -ay; sy = ax; }
+  else if (angle === -90 || angle === 270) { sx = ay; sy = -ax; }
+  else if (angle === 180) { sx = -ax; sy = -ay; }
+
+  const mag = Math.hypot(sx, sy, az || 0);
+  if (mag < 1.1) return; // ignore tiny sensor noise
+
+  if (floraRenderer) {
+    floraRenderer.applyShake(sx, sy);
+  }
+
+  const normMag = clamp((mag - 1.1) / 14.0, 0, 1);
+  shakeMeterX = clamp(-sx / 10.0, -1, 1);
+  shakeMeterMag = Math.max(shakeMeterMag, normMag);
+  const now = performance.now();
+  if (now - lastShakeUiMs > 32) {
+    lastShakeUiMs = now;
+    renderShakeUI();
+  }
+  if (!shakeUiRaf) {
+    shakeUiRaf = requestAnimationFrame(tickShakeUiDecay);
+  }
+}
+
+function isTouchMobileDevice() {
+  return isMobile() || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+}
+
+function startMotionListenerIfAvailable() {
+  if (shakeListening || typeof window === 'undefined' || !('DeviceMotionEvent' in window)) return;
+  if (!isTouchMobileDevice()) return;
+  shakeListening = true;
+  window.addEventListener('devicemotion', onDeviceMotion, { passive: true });
+}
+
+function requestMotionPermissionFromGesture() {
+  if (!isTouchMobileDevice() || typeof window === 'undefined' || !('DeviceMotionEvent' in window)) return;
+  if (typeof DeviceMotionEvent.requestPermission === 'function') {
+    if (shakeListening) return;
+    try {
+      DeviceMotionEvent.requestPermission().then((res) => {
+        if (res === 'granted') startMotionListenerIfAvailable();
+      }).catch(() => {});
+    } catch (_) {}
+  } else {
+    startMotionListenerIfAvailable();
+  }
+}
+
+// Android & browsers without explicit permission gate auto-detect on first real sensor reading
+if (typeof window !== 'undefined' && 'DeviceMotionEvent' in window && typeof DeviceMotionEvent.requestPermission !== 'function') {
+  startMotionListenerIfAvailable();
+}
+
 window.setWindSpeed = function (value) {
+  if (shakeModeActive) return 0;
   const v = floraRenderer ? floraRenderer.setWindSpeed(value) : clamp(Number(value) || 0, 0, 3);
   if (windSlider && Math.abs(Number(windSlider.value) - v) > 0.001) {
     windSlider.value = String(v);
@@ -764,9 +919,27 @@ window.setWindSpeed = function (value) {
 };
 
 if (windSlider) {
-  renderWindSliderUI(Number(windSlider.value) || 0.8);
+  renderWindSliderUI(Number(windSlider.value) || 1.2);
   windSlider.addEventListener('input', (ev) => {
     window.setWindSpeed(ev.target.value);
+  });
+}
+
+// Wind visuals preset toggle: auto -> minimal -> streaks -> off
+const WIND_VISUAL_MODES = ['auto', 'minimal', 'streaks', 'off'];
+const windVisualBtn = document.getElementById('wind-visual-btn');
+
+window.setWindVisualMode = function (mode) {
+  const m = floraRenderer ? floraRenderer.setWindVisualMode(mode) : 'auto';
+  if (windVisualBtn) windVisualBtn.textContent = `air: ${m}`;
+  return m;
+};
+
+if (windVisualBtn) {
+  windVisualBtn.addEventListener('click', () => {
+    const cur = floraRenderer ? floraRenderer.windVisualMode : 'auto';
+    const next = WIND_VISUAL_MODES[(WIND_VISUAL_MODES.indexOf(cur) + 1) % WIND_VISUAL_MODES.length];
+    window.setWindVisualMode(next);
   });
 }
 
@@ -819,7 +992,6 @@ function buildTree() {
 function drawTree(progress, force, timeSec) {
   if (!floraRenderer) return;
   const nowSec = typeof timeSec === 'number' ? timeSec : (performance.now() * 0.001);
-  if (!force && progress < 1 && Math.abs(progress - treeLastDrawn) < 0.0015) return;
   floraRenderer.draw(treeCtx, progress, nowSec);
   treeLastDrawn = progress;
 }
@@ -2277,6 +2449,9 @@ function doDrop(e) {
   aestheticRoot.scrollTop = 0;
   const contentScrollWrap = document.getElementById('content-scroll-wrap');
   if (contentScrollWrap) contentScrollWrap.scrollTop = 0;
+
+  // Request mobile accelerometer permission inside direct user gesture (iOS Safari 13+)
+  requestMotionPermissionFromGesture();
 
   const playPromise = themeAudio.play();
 

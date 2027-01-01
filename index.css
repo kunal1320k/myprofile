@@ -486,7 +486,7 @@ body.aesthetic {
 }
 
 #tree-canvas.ready {
-  opacity: .56;
+  opacity: .70;
 }
 
 #leaves-canvas {
@@ -563,6 +563,52 @@ body.aesthetic {
       margin: 0;
       opacity: 0;
       cursor: ew-resize;
+    }
+
+    .wind-readout-wrap {
+      position: relative;
+    }
+
+    .wind-visual-row {
+      display: flex;
+      justify-content: flex-end;
+      border-top: 1px solid rgba(255, 255, 255, .08);
+      padding-top: 3px;
+      margin-top: 1px;
+    }
+
+    .wind-visual-btn {
+      background: none;
+      border: 0;
+      padding: 0;
+      margin: 0;
+      font: inherit;
+      font-size: 9.5px;
+      letter-spacing: .05em;
+      color: rgba(242, 241, 237, .48);
+      cursor: pointer;
+      transition: color .18s;
+    }
+
+    .wind-visual-btn:hover,
+    .wind-visual-btn:focus-visible {
+      color: #e2bd80;
+      outline: none;
+    }
+
+    /* Mobile motion-sensor mode: turns off wind slider, displays live ASCII shake meter */
+    .wind-control.shake-mode .wind-slider {
+      display: none;
+      pointer-events: none;
+    }
+
+    .wind-control.shake-mode .wind-state {
+      color: #e2bd80;
+    }
+
+    .wind-control.shake-mode .wind-value {
+      min-width: 38px;
+      opacity: .78;
     }
 
     #flower-blueprint {
@@ -1503,8 +1549,33 @@ body.aesthetic {
       }
 
       .content {
-        padding: 28px 16px 80px;
+        padding: calc(78px + env(safe-area-inset-top)) 16px 80px;
         gap: 28px
+      }
+
+      .wind-control {
+        top: calc(10px + env(safe-area-inset-top));
+        left: 12px;
+        padding: 5px 9px;
+        font-size: 10px;
+        gap: 3px;
+        border-radius: 5px;
+      }
+
+      .wind-state {
+        min-width: 38px;
+      }
+
+      .wind-value {
+        min-width: 28px;
+      }
+
+      .wind-visual-btn {
+        font-size: 9px;
+      }
+
+      #tree-canvas.ready {
+        opacity: .74;
       }
 
       .hero h1 {
@@ -1590,6 +1661,6 @@ body.aesthetic {
       }
 
       .content {
-        padding: 20px 14px 60px
+        padding: calc(74px + env(safe-area-inset-top)) 14px 60px
       }
     }
