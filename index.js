@@ -36,7 +36,7 @@ const aestheticRoot = document.getElementById('aesthetic-root');
 const dropBtn = document.getElementById('drop');
 const upperPlayBtn = document.getElementById('upper-play-btn');
 const albumArtWrap = document.getElementById('album-art-wrap');
-const waveRing = document.getElementById('wave-ring');
+const flowerBlueprint = document.getElementById('flower-blueprint');
 const treeCanvas = document.getElementById('tree-canvas');
 const canvas = document.getElementById('leaves-canvas');
 const treeCtx = treeCanvas.getContext('2d', { alpha: true });
@@ -702,220 +702,125 @@ function branchProgress(branch, sceneProgress) {
   );
 }
 
-function buildTree() {
-  randomSource = mulberry32(treeSeed);
-  treeBranches = [];
-  treeLeafSites = [];
-  foliageBuffer = null;
+// ── ASCII FLORA ENGINE (replaces procedural tree on #tree-canvas) ───────────
+// Switch species anytime: 'rose', 'ranunculus', 'peony', 'anemone',
+// 'cosmos', 'poppy', 'tulip', 'daisy', 'lily', 'sunflower'
+let ACTIVE_FLOWER_SPECIES = (window.AsciiFlora && window.AsciiFlora.DEFAULT_SPECIES) || 'rose';
+const floraRenderer = window.AsciiFlora
+  ? new window.AsciiFlora.AsciiFloraRenderer(ACTIVE_FLOWER_SPECIES)
+  : null;
 
-  const minSide = Math.min(W, H);
-  const xJitter = W * 0.022;
-  const yJitter = H * 0.026;
-  const point = (x, y) => jitterPoint(x, y, xJitter, yJitter);
-  const trunkWidth = clamp(minSide * (isMobile() ? 0.082 : 0.075), 28, 68);
-  treeFoliageRadius = clamp(minSide * (isMobile() ? 0.115 : 0.085), isMobile() ? 34 : 27, 72);
-
-  const root = { x: W * 1.055, y: H + 32 };
-  const trunkOne = point(W * 0.87, H * 0.82);
-  const trunkTwo = point(W * 0.70, H * 0.64);
-  const trunkThree = point(W * 0.58, H * 0.45);
-  const trunkFour = point(W * 0.47, H * 0.25);
-  const trunkTip = point(W * 0.34, H * 0.055);
-
-  const trunk = [
-    createBranch(root, trunkOne, trunkWidth, 0.00, 0.16),
-    createBranch(trunkOne, trunkTwo, trunkWidth * 0.78, 0.13, 0.32),
-    createBranch(trunkTwo, trunkThree, trunkWidth * 0.59, 0.30, 0.51),
-    createBranch(trunkThree, trunkFour, trunkWidth * 0.43, 0.49, 0.70),
-    createBranch(trunkFour, trunkTip, trunkWidth * 0.27, 0.68, 0.90)
-  ];
-
-  const majorBranches = [
-    createBranch(trunkOne, point(W * 0.49, H * 0.74), trunkWidth * 0.38, 0.16, 0.42),
-    createBranch(trunkTwo, point(W * 0.34, H * 0.49), trunkWidth * 0.31, 0.32, 0.60),
-    createBranch(trunkTwo, point(W * 0.83, H * 0.35), trunkWidth * 0.30, 0.33, 0.60),
-    createBranch(trunkThree, point(W * 0.24, H * 0.24), trunkWidth * 0.25, 0.51, 0.78),
-    createBranch(trunkThree, point(W * 0.72, H * 0.15), trunkWidth * 0.24, 0.52, 0.78),
-    createBranch(trunkFour, point(W * 0.17, H * 0.075), trunkWidth * 0.18, 0.70, 0.96),
-    createBranch(trunkFour, point(W * 0.60, H * 0.05), trunkWidth * 0.17, 0.70, 0.96)
-  ];
-
-  const sprout = (source, sourceProgress, angleOffset, lengthScale, widthScale) => {
-    const start = pointOnBranch(source, sourceProgress);
-    const direction = Math.atan2(source.end.y - source.start.y, source.end.x - source.start.x) + angleOffset;
-    const length = minSide * lengthScale;
-    const end = {
-      x: clamp(start.x + Math.cos(direction) * length, W * 0.04, W * 0.96),
-      y: clamp(start.y + Math.sin(direction) * length, H * 0.025, H * 0.92)
-    };
-    const revealStart = clamp(
-      source.revealStart + (source.revealEnd - source.revealStart) * sourceProgress,
-      0.08,
-      0.92
-    );
-    return createBranch(
-      start,
-      end,
-      Math.max(2.5, source.width * widthScale),
-      revealStart,
-      clamp(revealStart + randomBetween(0.13, 0.24), revealStart + 0.08, 0.99)
-    );
-  };
-
-  const twigs = [];
-  const twigSources = majorBranches.concat(trunk.slice(2));
-  twigSources.forEach((source, index) => {
-    const amount = index % 3 === 0 ? 2 : 1;
-    for (let i = 0; i < amount; i++) {
-      twigs.push(sprout(
-        source,
-        randomBetween(0.52, 0.88),
-        randomBetween(-0.82, 0.82),
-        randomBetween(0.075, 0.16),
-        randomBetween(0.40, 0.58)
-      ));
-    }
-  });
-
-  const fineTwigs = [];
-  twigs.forEach((source, index) => {
-    if (index % 2 === 0) {
-      fineTwigs.push(sprout(
-        source,
-        randomBetween(0.56, 0.92),
-        randomBetween(-0.68, 0.68),
-        randomBetween(0.045, 0.10),
-        randomBetween(0.42, 0.56)
-      ));
-    }
-  });
-
-  const foliageBranches = majorBranches.concat(twigs, fineTwigs, trunk.slice(2));
-  const leafCount = isMobile() ? 380 : 900;
-  // Scale mobile tree leaves to prominent 15-32px to match falling leaves
-  const sizeBase = isMobile() ? clamp(minSide * 0.054, 18, 28) : clamp(minSide * 0.017, 6, 16);
-  for (let i = 0; i < leafCount; i++) {
-    const branch = foliageBranches[Math.floor(randomSource() * foliageBranches.length)];
-    const branchPosition = randomBetween(0.28, 0.98);
-    const anchor = pointOnBranch(branch, branchPosition);
-    const angle = randomBetween(0, Math.PI * 2);
-    const distance = treeFoliageRadius * (0.12 + Math.pow(randomSource(), 0.62) * 0.82);
-    treeLeafSites.push({
-      x: anchor.x + Math.cos(angle) * distance,
-      y: anchor.y + Math.sin(angle) * distance * 0.62,
-      size: sizeBase * randomBetween(isMobile() ? 0.75 : 0.46, isMobile() ? 1.45 : 1.62),
-      rot: randomBetween(-Math.PI, Math.PI),
-      flip: randomSource() > 0.5 ? 1 : -1,
-      imgIdx: Math.floor(randomSource() * leafImgs.length),
-      opacity: randomBetween(isMobile() ? 0.62 : 0.46, 0.92),
-      reveal: clamp(
-        branch.revealStart + (branch.revealEnd - branch.revealStart) * branchPosition + randomBetween(0.01, 0.07),
-        0,
-        1
-      )
-    });
+function refreshFlowerBlueprint() {
+  if (flowerBlueprint && window.AsciiFlora) {
+    flowerBlueprint.innerHTML = window.AsciiFlora.buildBlueprintSVG(ACTIVE_FLOWER_SPECIES);
   }
+}
+refreshFlowerBlueprint();
 
-  treeDuration = clamp(Math.round(Math.hypot(W, H) * 27), 18000, 34000);
+// Convenience helper for live previewing species from the browser console:
+// e.g. setFlowerSpecies('peony') or setFlowerSpecies('cosmos')
+window.setFlowerSpecies = function (name) {
+  if (!floraRenderer || !floraRenderer.setSpecies(name)) return false;
+  ACTIVE_FLOWER_SPECIES = name;
+  refreshFlowerBlueprint();
   treeLastDrawn = -1;
-  if (imagesLoaded === leafSrcs.length) buildFoliageBuffer();
-  randomSource = Math.random;
-}
-
-function buildFoliageBuffer() {
-  if (!treeLeafSites.length || imagesLoaded !== leafSrcs.length) return;
-
-  const bufferScale = isMobile() ? 1 : Math.min(DPR, 1.5);
-  const surface = document.createElement('canvas');
-  surface.width = Math.round(W * bufferScale);
-  surface.height = Math.round(H * bufferScale);
-  const bufferCtx = surface.getContext('2d', { alpha: true });
-  bufferCtx.setTransform(bufferScale, 0, 0, bufferScale, 0, 0);
-
-  for (let i = 0; i < treeLeafSites.length; i++) {
-    const leaf = treeLeafSites[i];
-    const image = leafImgs[leaf.imgIdx];
-    if (!image || !image.complete) continue;
-    const h = leaf.size * (image.height / image.width || 1);
-    bufferCtx.save();
-    bufferCtx.globalAlpha = leaf.opacity;
-    bufferCtx.translate(leaf.x, leaf.y);
-    bufferCtx.rotate(leaf.rot);
-    bufferCtx.scale(leaf.flip, 1);
-    bufferCtx.drawImage(image, -leaf.size / 2, -h / 2, leaf.size, h);
-    bufferCtx.restore();
-  }
-
-  foliageBuffer = surface;
-}
-
-function drawFoliageMask(progress) {
-  let drew = false;
-  treeCtx.beginPath();
-  for (let i = 0; i < treeBranches.length; i++) {
-    const branch = treeBranches[i];
-    const local = branchProgress(branch, progress);
-    if (local > 0.001) {
-      addBranchPath(treeCtx, branch, local);
-      drew = true;
-    }
-  }
-  if (!drew) return false;
-  treeCtx.globalAlpha = 1;
-  treeCtx.lineCap = 'round';
-  treeCtx.lineJoin = 'round';
-  treeCtx.lineWidth = treeFoliageRadius * 2;
-  treeCtx.strokeStyle = '#000';
-  treeCtx.stroke();
+  drawTree(treeProgress, true);
   return true;
+};
+
+// ── ASCII WIND SPEED SLIDER (top-left of autumn page) ───────────────────────
+const windSlider = document.getElementById('wind-slider');
+const windAsciiBar = document.getElementById('wind-ascii-bar');
+const windValueEl = document.getElementById('wind-value');
+const windStateEl = document.getElementById('wind-state');
+
+function renderWindSliderUI(speed) {
+  const max = 3.0;
+  const slots = 11;
+  const pos = Math.round((clamp(speed, 0, max) / max) * (slots - 1));
+  let bar = '[';
+  for (let i = 0; i < slots; i++) {
+    bar += i === pos ? 'o' : i < pos ? '=' : '-';
+  }
+  bar += ']';
+  if (windAsciiBar) windAsciiBar.textContent = bar;
+  if (windValueEl) windValueEl.textContent = `${speed.toFixed(1)}x`;
+  if (windStateEl) {
+    windStateEl.textContent = speed <= 0.05 ? 'calm'
+      : speed < 0.7 ? 'breeze'
+      : speed < 1.5 ? 'wind'
+      : speed < 2.3 ? 'gust'
+      : 'storm';
+  }
 }
 
-function drawOrganicBranch(branch, progress) {
-  const local = branchProgress(branch, progress);
-  if (!local) return;
+window.setWindSpeed = function (value) {
+  const v = floraRenderer ? floraRenderer.setWindSpeed(value) : clamp(Number(value) || 0, 0, 3);
+  if (windSlider && Math.abs(Number(windSlider.value) - v) > 0.001) {
+    windSlider.value = String(v);
+  }
+  renderWindSliderUI(v);
+  return v;
+};
 
-  treeCtx.beginPath();
-  addBranchPath(treeCtx, branch, local);
-  treeCtx.lineCap = 'round';
-  treeCtx.lineJoin = 'round';
-  treeCtx.globalAlpha = 0.96;
-  treeCtx.strokeStyle = '#633a25';
-  treeCtx.lineWidth = branch.width;
-  treeCtx.stroke();
-
-  treeCtx.beginPath();
-  addBranchPath(treeCtx, branch, local);
-  treeCtx.globalAlpha = 0.35;
-  treeCtx.strokeStyle = '#bd7950';
-  treeCtx.lineWidth = Math.max(1.25, branch.width * 0.18);
-  treeCtx.stroke();
+if (windSlider) {
+  renderWindSliderUI(Number(windSlider.value) || 0.8);
+  windSlider.addEventListener('input', (ev) => {
+    window.setWindSpeed(ev.target.value);
+  });
 }
 
-function drawTree(progress, force) {
-  if (!force && Math.abs(progress - treeLastDrawn) < 0.001) return;
-  treeCtx.clearRect(0, 0, W, H);
-  if (!treeBranches.length) return;
-
-  // FIX: prevent full-foliage flash at progress ~0
-  // The old code did destination-in with empty mask, which left full foliage visible for 1 frame
-  if (foliageBuffer && progress > 0.02) {
-    treeCtx.save();
-    treeCtx.globalAlpha = 1;
-    treeCtx.globalCompositeOperation = 'source-over';
-    treeCtx.drawImage(foliageBuffer, 0, 0, W, H);
-    treeCtx.globalCompositeOperation = 'destination-in';
-    const hasMask = drawFoliageMask(progress);
-    if (!hasMask) {
-      treeCtx.clearRect(0, 0, W, H);
+// Interactive cursor wake / soft brush (V2.2) — swipe through the meadow to bend & pluck stems
+if (typeof window !== 'undefined') {
+  let lastPtrX = 0, lastPtrY = 0, lastPtrT = 0, hasLastPtr = false;
+  const feedPointer = (clientX, clientY) => {
+    if (!floraRenderer) return;
+    const now = performance.now();
+    let vx = 0, vy = 0;
+    if (hasLastPtr) {
+      const dt = Math.max(0.004, (now - lastPtrT) * 0.001);
+      if (dt < 0.25) {
+        vx = (clientX - lastPtrX) / dt;
+        vy = (clientY - lastPtrY) / dt;
+      }
     }
-    treeCtx.restore();
-  }
+    lastPtrX = clientX;
+    lastPtrY = clientY;
+    lastPtrT = now;
+    hasLastPtr = true;
+    floraRenderer.setPointer(clientX, clientY, vx, vy, true);
+  };
+  window.addEventListener('pointermove', (ev) => {
+    if (!ev || (ev.pointerType === 'touch')) return;
+    feedPointer(ev.clientX, ev.clientY);
+  }, { passive: true });
+  window.addEventListener('pointerleave', () => {
+    hasLastPtr = false;
+    if (floraRenderer) floraRenderer.setPointer(0, 0, 0, 0, false);
+  }, { passive: true });
+  window.addEventListener('touchmove', (ev) => {
+    if (!ev.touches || !ev.touches.length) return;
+    feedPointer(ev.touches[0].clientX, ev.touches[0].clientY);
+  }, { passive: true });
+  window.addEventListener('touchend', () => {
+    hasLastPtr = false;
+    if (floraRenderer) floraRenderer.setPointer(0, 0, 0, 0, false);
+  }, { passive: true });
+}
 
-  for (let i = 0; i < treeBranches.length; i++) {
-    drawOrganicBranch(treeBranches[i], progress);
+function buildTree() {
+  if (floraRenderer) {
+    floraRenderer.resize(W, H);
   }
+  treeDuration = isMobile() ? 10500 : 12500;
+  treeLastDrawn = -1;
+}
 
-  treeCtx.globalAlpha = 1;
+function drawTree(progress, force, timeSec) {
+  if (!floraRenderer) return;
+  const nowSec = typeof timeSec === 'number' ? timeSec : (performance.now() * 0.001);
+  if (!force && progress < 1 && Math.abs(progress - treeLastDrawn) < 0.0015) return;
+  floraRenderer.draw(treeCtx, progress, nowSec);
   treeLastDrawn = progress;
 }
 
@@ -942,81 +847,24 @@ function resetLeaf(leaf, initial) {
 }
 
 function initLeaves() {
-  const count = isMobile() ? 22 : 38;
+  // Falling autumn leaves disabled for the asciiflora branch
   leaves = [];
-  for (let i = 0; i < count; i++) {
-    const leaf = {
-      x: 0,
-      y: 0,
-      size: (isMobile() ? 14 : 19) + Math.random() * (isMobile() ? 20 : 30),
-      vx: 0,
-      vy: 0.38 + Math.random() * 0.95,
-      rot: Math.random() * Math.PI * 2,
-      rotSpeed: (Math.random() - 0.5) * 0.032,
-      wobble: Math.random() * Math.PI * 2,
-      wobbleSpeed: 0.006 + Math.random() * 0.014,
-      wobbleAmp: 0.7 + Math.random() * 1.7,
-      depth: 0.55 + Math.random() * 0.9,
-      imgIdx: Math.floor(Math.random() * 3),
-      flip: Math.random() > 0.5 ? 1 : -1,
-      opacity: 0.72 + Math.random() * 0.28
-    };
-    resetLeaf(leaf, true);
-    leaves.push(leaf);
-  }
+  if (ctx && W && H) ctx.clearRect(0, 0, W, H);
 }
 
-function drawLeaves(dt, t) {
-  const wind = Math.sin(t * 0.00032) * 1.1 + Math.sin(t * 0.00078) * 0.55 + Math.cos(t * 0.00019) * 0.35;
-
-  ctx.clearRect(0, 0, W, H);
-  for (let i = 0; i < leaves.length; i++) {
-    const leaf = leaves[i];
-    leaf.wobble += leaf.wobbleSpeed * dt;
-    leaf.vx += (wind * 0.0065 + Math.sin(leaf.wobble) * 0.007) * dt;
-    leaf.vx *= Math.pow(0.9965, dt);
-    leaf.x += (leaf.vx + Math.cos(leaf.wobble) * leaf.wobbleAmp * 0.46 + wind * 0.38) * dt;
-    leaf.y += leaf.vy * (0.7 + leaf.depth * 0.6) * dt;
-    leaf.rot += (leaf.rotSpeed + Math.sin(leaf.wobble * 0.6) * 0.006) * dt;
-
-    if (leaf.y > H + 90) resetLeaf(leaf, false);
-    if (leaf.x < -120) leaf.x = W + 80;
-    if (leaf.x > W + 120) leaf.x = -80;
-
-    const image = leafImgs[leaf.imgIdx];
-    if (!image || !image.complete) continue;
-    ctx.save();
-    ctx.globalAlpha = Math.min(leaf.opacity * leaf.depth, 1);
-    ctx.translate(leaf.x, leaf.y);
-    ctx.rotate(leaf.rot);
-    ctx.scale(leaf.flip, 1);
-    if (!isMobile()) {
-      ctx.shadowColor = 'rgba(0,0,0,0.18)';
-      ctx.shadowBlur = 8 * leaf.depth;
-      ctx.shadowOffsetY = 4 * leaf.depth;
-    }
-    const h = leaf.size * (image.height / image.width || 1);
-    ctx.drawImage(image, -leaf.size * 0.5, -h * 0.5, leaf.size, h);
-    ctx.restore();
-  }
+function drawLeaves() {
+  // No-op: falling autumn leaves disabled
 }
 
 function frame(t) {
   if (!sceneRunning) return;
 
-  // Keep the original 60 fps feel, while avoiding duplicate paints on 90/120 Hz phones.
-  const leafInterval = 1000 / 60;
-  if (!lastLeafRender || t - lastLeafRender >= leafInterval) {
-    const dt = Math.min((t - lastT) / 16.666, 3);
-    lastT = t;
-    lastLeafRender = t;
-    drawLeaves(dt, t);
-  }
-
-  if (treeStarted && treeProgress < 1 && (!lastTreeRender || t - lastTreeRender >= 1000 / 30)) {
+  if (treeStarted) {
+    // Fixed 480 Hz accumulator inside AsciiFloraRenderer guarantees identical physics
+    // at 30 / 60 / 144 / 240 Hz with smooth render interpolation every display frame.
     treeProgress = clamp((t - treeStartTime) / treeDuration, 0, 1);
     lastTreeRender = t;
-    drawTree(treeProgress, false);
+    drawTree(treeProgress, treeProgress >= 1, t * 0.001);
   }
   rafId = requestAnimationFrame(frame);
 }
@@ -2443,44 +2291,54 @@ function doDrop(e) {
     });
   }
 
-  // 1. RESET to 0 circle EXACTLY at button - no transition
+  // 1. RESET to 0-radius flower silhouette EXACTLY at button - no transition
+  const maxDim = Math.hypot(Math.max(cx, innerWidth - cx), Math.max(cy, innerHeight - cy));
+  const revealRadius = maxDim * 1.55;
+  const startClip = window.AsciiFlora
+    ? window.AsciiFlora.buildRevealPolygon(cx, cy, 0, ACTIVE_FLOWER_SPECIES, { twist: -0.22 })
+    : `circle(0px at ${cx}px ${cy}px)`;
+  const endClip = window.AsciiFlora
+    ? window.AsciiFlora.buildRevealPolygon(cx, cy, revealRadius, ACTIVE_FLOWER_SPECIES, { twist: 0.28 })
+    : `circle(150% at ${cx}px ${cy}px)`;
+
   aestheticRoot.style.transition = 'none';
   aestheticRoot.style.webkitTransition = 'none';
   // force to be visible layer
   aestheticRoot.style.display = 'block';
-  aestheticRoot.style.clipPath = `circle(0px at ${cx}px ${cy}px)`;
-  aestheticRoot.style.webkitClipPath = `circle(0px at ${cx}px ${cy}px)`;
+  aestheticRoot.style.clipPath = startClip;
+  aestheticRoot.style.webkitClipPath = startClip;
   // double reflow to ensure browser registers start pos
   void aestheticRoot.offsetWidth;
   void aestheticRoot.offsetHeight;
 
-  // 2. Animate to huge circle from SAME point
+  // 2. Bloom outward as a flower silhouette from the SAME point
   requestAnimationFrame(() => {
-    aestheticRoot.style.transition = 'clip-path 1.65s cubic-bezier(0.85,0,0.15,1), -webkit-clip-path 1.65s cubic-bezier(0.85,0,0.15,1)';
-    aestheticRoot.style.webkitTransition = 'clip-path 1.65s cubic-bezier(0.85,0,0.15,1), -webkit-clip-path 1.65s cubic-bezier(0.85,0,0.15,1)';
+    aestheticRoot.style.transition = 'clip-path 1.85s cubic-bezier(0.76,0,0.2,1), -webkit-clip-path 1.85s cubic-bezier(0.76,0,0.2,1)';
+    aestheticRoot.style.webkitTransition = 'clip-path 1.85s cubic-bezier(0.76,0,0.2,1), -webkit-clip-path 1.85s cubic-bezier(0.76,0,0.2,1)';
     requestAnimationFrame(() => {
-      // FIX: 150% is cheaper than 200vmax on Chrome mobile GPU
-      aestheticRoot.style.clipPath = `circle(150% at ${cx}px ${cy}px)`;
-      aestheticRoot.style.webkitClipPath = `circle(150% at ${cx}px ${cy}px)`;
+      aestheticRoot.style.clipPath = endClip;
+      aestheticRoot.style.webkitClipPath = endClip;
     });
   });
 
-  // wave ring from button center
-  waveRing.style.left = cx + 'px';
-  waveRing.style.top = cy + 'px';
-  waveRing.style.transition = 'none';
-  waveRing.style.webkitTransition = 'none';
-  waveRing.style.transform = 'translate(-50%,-50%) scale(0)';
-  waveRing.style.opacity = '1';
-  void waveRing.offsetWidth;
-  requestAnimationFrame(() => {
-    waveRing.style.transition = 'transform 1.25s cubic-bezier(.22,1,.36,1), opacity 1.25s';
-    waveRing.style.webkitTransition = 'transform 1.25s cubic-bezier(.22,1,.36,1), opacity 1.25s';
+  // Expanding botanical tattoo / blueprint SVG from button center
+  if (flowerBlueprint) {
+    flowerBlueprint.style.left = cx + 'px';
+    flowerBlueprint.style.top = cy + 'px';
+    flowerBlueprint.style.transition = 'none';
+    flowerBlueprint.style.webkitTransition = 'none';
+    flowerBlueprint.style.transform = 'translate(-50%,-50%) scale(0.05) rotate(-18deg)';
+    flowerBlueprint.style.opacity = '1';
+    void flowerBlueprint.offsetWidth;
     requestAnimationFrame(() => {
-      waveRing.style.transform = 'translate(-50%,-50%) scale(2.8)';
-      waveRing.style.opacity = '0';
+      flowerBlueprint.style.transition = 'transform 1.55s cubic-bezier(.22,1,.36,1), opacity 1.45s ease-out';
+      flowerBlueprint.style.webkitTransition = 'transform 1.55s cubic-bezier(.22,1,.36,1), opacity 1.45s ease-out';
+      requestAnimationFrame(() => {
+        flowerBlueprint.style.transform = 'translate(-50%,-50%) scale(2.85) rotate(14deg)';
+        flowerBlueprint.style.opacity = '0';
+      });
     });
-  });
+  }
 
   dropBtn.style.pointerEvents = 'none';
 
@@ -2523,7 +2381,7 @@ function doDrop(e) {
   };
   aestheticRoot.addEventListener('transitionend', onEnd);
   // safety fallback if transitionend doesn't fire (iOS)
-  setTimeout(finishReveal, 1800);
+  setTimeout(finishReveal, 2000);
 }
 
 // FIX: use pointerdown which is more reliable on Chrome mobile, prevent double fire

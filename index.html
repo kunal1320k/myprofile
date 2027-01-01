@@ -13,7 +13,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="index.css?v=20261231_v3">
+  <link rel="stylesheet" href="index.css?v=20270101_flora_v10">
 </head>
 
 <body class="raw">
@@ -65,6 +65,16 @@
     <div class="bg-grain"></div>
     <canvas id="tree-canvas" aria-hidden="true"></canvas>
     <canvas id="leaves-canvas"></canvas>
+
+    <!-- Minimal ASCII wind speed slider (0.0 calm -> 3.0 turbulent storm) -->
+    <div id="wind-control" class="wind-control" aria-label="Wind speed control">
+      <div class="wind-readout">
+        <span id="wind-state" class="wind-state">breeze</span>
+        <span id="wind-ascii-bar" class="wind-ascii-bar" aria-hidden="true">[===o-------]</span>
+        <span id="wind-value" class="wind-value">0.8x</span>
+      </div>
+      <input id="wind-slider" class="wind-slider" type="range" min="0" max="3" step="0.05" value="0.8" aria-label="Wind speed">
+    </div>
     
     <div id="content-scroll-wrap" class="content-scroll-wrap">
       <div class="content">
@@ -252,12 +262,13 @@
     </div>
     </div>
   </div>
-    <div id="wave-ring"></div>
+    <div id="flower-blueprint" aria-hidden="true"></div>
   <audio id="theme-audio" src="./wave_to_earth_love.mp3" loop preload="auto"></audio>
 
   <!-- Spotify IFrame API for bidirectional playback sync and control -->
   <script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
-  <script src="index.js?v=20261231_v1"></script>
+  <script src="asciiflora/flora.js?v=20270102_flora_v23"></script>
+  <script src="index.js?v=20270102_flora_v23"></script>
 </body>
 
 </html>
