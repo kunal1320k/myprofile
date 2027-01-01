@@ -486,7 +486,7 @@ body.aesthetic {
 }
 
 #tree-canvas.ready {
-  opacity: .70;
+  opacity: .92;
 }
 
 #leaves-canvas {
@@ -1575,7 +1575,7 @@ body.aesthetic {
       }
 
       #tree-canvas.ready {
-        opacity: .74;
+        opacity: .95;
       }
 
       .hero h1 {

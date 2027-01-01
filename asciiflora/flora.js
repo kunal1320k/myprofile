@@ -222,11 +222,11 @@
 
   const PALETTE = {
     ground: '#000000',
-    petal:  ['#303030', '#5e5e5e', '#949494', '#cbcbca', '#f4f3ef'],
-    core:   ['#4a361a', '#8c6a38', '#c79d5b', '#ecc988'],
-    stem:   ['#3a3a3a', '#646464', '#949492', '#babab6'],
-    leaf:   ['#484848', '#737372', '#a0a09e', '#c8c8c4', '#e3e2dd'],
-    grass:  ['#323232', '#595958', '#868684', '#b0b0ac']
+    petal:  ['#585858', '#8a8a88', '#bebebc', '#e4e4e0', '#ffffff'],
+    core:   ['#7a5828', '#b88b48', '#e3b870', '#ffdfa0'],
+    stem:   ['#60605e', '#8e8e8a', '#bcbcb7', '#e0dfda'],
+    leaf:   ['#6c6c6a', '#969692', '#c0c0bc', '#deded9', '#f7f6f2'],
+    grass:  ['#565654', '#7f7f7c', '#ababaa', '#d8d7d2']
   };
 
   const GLYPHS = {
@@ -2027,13 +2027,13 @@
     }
 
     _alphaForSpeed(effSpeed) {
-      // Brightened to remain clearly legible over pure black (accounting for #tree-canvas opacity)
+      // Vivid crisp wind streaks over pure black background
       let a;
-      if (effSpeed < 0.25) a = 0.42;
-      else if (effSpeed < 0.85) a = lerp(0.46, 0.64, (effSpeed - 0.25) / 0.60);
-      else if (effSpeed < 1.65) a = lerp(0.64, 0.78, (effSpeed - 0.85) / 0.80);
-      else if (effSpeed < 2.40) a = lerp(0.78, 0.90, (effSpeed - 1.65) / 0.75);
-      else a = lerp(0.90, 1.00, (effSpeed - 2.40) / 0.60);
+      if (effSpeed < 0.25) a = 0.55;
+      else if (effSpeed < 0.85) a = lerp(0.58, 0.74, (effSpeed - 0.25) / 0.60);
+      else if (effSpeed < 1.65) a = lerp(0.74, 0.86, (effSpeed - 0.85) / 0.80);
+      else if (effSpeed < 2.40) a = lerp(0.86, 0.95, (effSpeed - 1.65) / 0.75);
+      else a = lerp(0.95, 1.00, (effSpeed - 2.40) / 0.60);
       if (this.mode === 'minimal') a *= 0.62;
       else if (this.mode === 'streaks') a = Math.min(1.0, a * 1.25);
       return a;
@@ -3370,8 +3370,8 @@
           const mx = this.moteX[i] * pxPerM;
           const my = H - this.moteY[i] * pxPerM;
           const isPetal = this.moteIsPetal[i];
-          ctx.globalAlpha = clamp((isPetal ? (0.48 + 0.42 * md) : (0.24 + 0.36 * md)) * fade, 0.08, 0.88);
-          ctx.fillStyle = this.moteWarm[i] ? '#f3cf86' : '#f4f3ee';
+          ctx.globalAlpha = clamp((isPetal ? (0.60 + 0.38 * md) : (0.34 + 0.42 * md)) * fade, 0.14, 0.96);
+          ctx.fillStyle = this.moteWarm[i] ? '#ffe0a3' : '#ffffff';
           ctx.fillText(this.moteChars[this.moteCharIdx[i]], mx, my);
         }
         ctx.globalAlpha = 1;
@@ -3406,8 +3406,8 @@
           midWindDrawn = true;
         }
         const localProgress = fl._localProgress;
-        // Depth-only alpha (V2.1 §9.4: removes velocity flicker shimmer!)
-        const flowerAlpha = clamp(lerp(0.45, 0.96, fl.depth), 0.40, 0.98);
+        // Depth-only alpha (vivid foreground, luminous receding depth)
+        const flowerAlpha = clamp(lerp(0.68, 1.00, fl.depth), 0.65, 1.00);
 
         ctx.save();
         ctx.globalAlpha = flowerAlpha;
